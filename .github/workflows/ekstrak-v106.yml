@@ -1,0 +1,30 @@
+name: Ekstrak v1.0.6
+on:
+  push:
+    paths: ['.github/workflows/ekstrak-v106.yml']
+permissions:
+  contents: write
+jobs:
+  ekstrak:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ekstrak paket v1.0.6
+        run: |
+          set -euo pipefail
+          test -f kodename-v1.0.6.zip
+          unzip -l kodename-v1.0.6.zip | tail -5
+          if unzip -Z1 kodename-v1.0.6.zip | grep -E '(^/|(^|/)\.\.(/|$))'; then echo 'Path tidak aman di ZIP'; exit 1; fi
+          unzip -o kodename-v1.0.6.zip
+          rm kodename-v1.0.6.zip
+          rm .github/workflows/ekstrak-v106.yml
+          grep -q "versionName '1.0.6'" app/build.gradle
+          grep -q "versionCode 7" app/build.gradle
+          echo "Pratinjau: $(ls app/src/main/assets/pratinjau | wc -l) file"
+          ls app/src/main/assets/pratinjau | head
+          git config user.name 'hozin-king'
+          git config user.email 'hozin-king@users.noreply.github.com'
+          git add -A
+          git status --short
+          git commit -m 'Kodename VIP v1.0.6'
+          git push
