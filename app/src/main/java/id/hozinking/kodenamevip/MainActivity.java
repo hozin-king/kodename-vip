@@ -43,6 +43,8 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -66,27 +68,79 @@ public class MainActivity extends Activity {
     private static final String[] GAMES = {"ff22lan", "bussid"};
     private static final String[] GAME_LABELS = {"FF22LAN", "BUSSID"};
 
-    private Bitmap atlas;
-    private final HashMap<String, Bitmap> previewCache = new HashMap<>();
-    private Bitmap atlasThumb(String kodename) {
-        int idx = RustCore.previewIndex(kodename);
-        if (idx < 0) return null;
-        try {
-            if (atlas == null) atlas = BitmapFactory.decodeStream(getAssets().open("pratinjau.webp"));
-            if (atlas == null) return null;
-            return Bitmap.createBitmap(atlas, (idx % 5) * 96, (idx / 5) * 96, 96, 96);
-        } catch (Exception e) { return null; }
+    // Preview gambar asli semua aset: atlas WebP per game di
+    // assets/pratinjau/<ff|bussid>-NNN.webp, tile 96x96 grid 10x10
+    // (sheet 960x960). Indeks tile per baris disimpan di TSV/DB.
+    // Sheet didecode di utas latar (bukan saat bind) dan di-cache LRU
+    // kecil; tile hasil crop juga di-cache. Penanda jenis hanya tampil
+    // sesaat selagi tile dimuat, bukan preview akhir.
+    private static final int TILE = 96, GRID = 10, PER_SHEET = GRID * GRID;
+    private final ExecutorService previewExec = Executors.newFixedThreadPool(2);
+    private final LinkedHashMap<String, Bitmap> sheetCache =
+            new LinkedHashMap<String, Bitmap>(8, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(Map.Entry<String, Bitmap> e) {
+                    return size() > 4;
+                }
+            };
+    private final LinkedHashMap<String, Bitmap> tileCache =
+            new LinkedHashMap<String, Bitmap>(160, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(Map.Entry<String, Bitmap> e) {
+                    return size() > 160;
+                }
+            };
+    private final HashMap<String, Bitmap> placeholderCache = new HashMap<>();
+
+    private String sheetName(Row r) {
+        return "pratinjau/" + (r.game == 0 ? "ff" : "bussid") + "-"
+                + String.format(Locale.US, "%03d", r.pratinjau / PER_SHEET) + ".webp";
     }
-    private boolean hasRealPreview(Row r) {
-        return RustCore.previewIndex(r.kodename) >= 0 || RustCore.previewIndex(r.nama) >= 0;
+
+    private Bitmap tileBitmap(Row r) {
+        if (r.pratinjau < 0) return null;
+        String key = r.game + ":" + r.pratinjau;
+        synchronized (tileCache) {
+            Bitmap hit = tileCache.get(key);
+            if (hit != null) return hit;
+        }
+        String sheet = sheetName(r);
+        Bitmap sheetBm;
+        synchronized (sheetCache) { sheetBm = sheetCache.get(sheet); }
+        if (sheetBm == null) {
+            try {
+                sheetBm = BitmapFactory.decodeStream(getAssets().open(sheet));
+            } catch (Exception e) { return null; }
+            if (sheetBm == null) return null;
+            synchronized (sheetCache) { sheetCache.put(sheet, sheetBm); }
+        }
+        int pos = r.pratinjau % PER_SHEET;
+        int x = (pos % GRID) * TILE, y = (pos / GRID) * TILE;
+        if (x + TILE > sheetBm.getWidth() || y + TILE > sheetBm.getHeight()) return null;
+        Bitmap tile = Bitmap.createBitmap(sheetBm, x, y, TILE, TILE);
+        synchronized (tileCache) { tileCache.put(key, tile); }
+        return tile;
     }
-    /** Preview langsung: gambar asli dari atlas bila ada; selain itu penanda
-     *  jenis berwarna deterministik dari kodename (bukan gambar aset palsu). */
-    private Bitmap preview(Row r) {
-        Bitmap real = atlasThumb(r.kodename);
-        if (real == null) real = atlasThumb(r.nama);
-        if (real != null) return real;
-        Bitmap cached = previewCache.get(r.jenis);
+
+    /** Pasang preview asli ke ImageView; selama sheet didecode tampil
+     *  penanda jenis, lalu diganti tile asli. Token mencegah tile basi
+     *  menimpa baris yang sudah di-recycle. */
+    private void loadPreview(ImageView view, Row r) {
+        final String token = r.game + ":" + r.pratinjau + ":" + r.kodename;
+        view.setTag(token);
+        if (r.pratinjau < 0) { view.setImageBitmap(placeholder(r)); return; }
+        synchronized (tileCache) {
+            Bitmap hit = tileCache.get(r.game + ":" + r.pratinjau);
+            if (hit != null) { view.setImageBitmap(hit); return; }
+        }
+        view.setImageBitmap(placeholder(r));
+        previewExec.execute(() -> {
+            Bitmap tile = tileBitmap(r);
+            if (tile == null) return;
+            main.post(() -> { if (token.equals(view.getTag())) view.setImageBitmap(tile); });
+        });
+    }
+
+    private Bitmap placeholder(Row r) {
+        Bitmap cached = placeholderCache.get(r.jenis);
         if (cached != null) return cached;
         Bitmap bm = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(bm);
@@ -104,7 +158,7 @@ public class MainActivity extends Activity {
                 : r.jenis.startsWith("Audio") ? "AUD" : r.jenis.startsWith("Material") ? "MAT"
                 : r.jenis.startsWith("Collision") ? "COL" : r.jenis.startsWith("GameObject") ? "OBJ" : r.jenis.length() > 3 ? r.jenis.substring(0, 3).toUpperCase(Locale.US) : r.jenis.toUpperCase(Locale.US);
         c.drawText(label, 48, 56, paint);
-        previewCache.put(r.jenis, bm);
+        placeholderCache.put(r.jenis, bm);
         return bm;
     }
     private AsetDb db;
@@ -146,18 +200,21 @@ public class MainActivity extends Activity {
     private int ink, inkSoft, accent;
 
     static final class Row {
-        final String jenis, nama, kodename, info;
-        Row(String j, String n, String k, String i) { jenis = j; nama = n; kodename = k; info = i; }
+        final String jenis, nama, kodename, info, label, penjelasan;
+        final int pratinjau, game;
+        Row(String j, String n, String k, String i, int p, String l, int g, String pj) {
+            jenis = j; nama = n; kodename = k; info = i; pratinjau = p; label = l; game = g; penjelasan = pj;
+        }
     }
 
     /** SQLite kecil: satu tabel, indeks (game, nama) dan (game, kodename). */
     static final class AsetDb extends SQLiteOpenHelper {
-        AsetDb(Context c) { super(c, "daftar-aset.db", null, 4); }
+        AsetDb(Context c) { super(c, "daftar-aset.db", null, 5); }
         @Override public void onCreate(SQLiteDatabase d) {
-            d.execSQL("CREATE TABLE aset(game TEXT, jenis TEXT, nama TEXT, kodename TEXT, info TEXT, cari TEXT)");
+            d.execSQL("CREATE TABLE aset(game TEXT, jenis TEXT, nama TEXT, kodename TEXT, info TEXT, cari TEXT, pratinjau INTEGER, label TEXT, penjelasan TEXT)");
             d.execSQL("CREATE INDEX idx_aset_nama ON aset(game, nama)");
             d.execSQL("CREATE INDEX idx_aset_kode ON aset(game, kodename)");
-            d.execSQL("CREATE INDEX idx_aset_jenis ON aset(game, jenis)");
+            d.execSQL("CREATE INDEX idx_aset_jenis ON aset(game, jenis, nama)");
         }
         @Override public void onUpgrade(SQLiteDatabase d, int o, int n) { d.execSQL("DROP TABLE IF EXISTS aset"); onCreate(d); }
     }
@@ -188,7 +245,8 @@ public class MainActivity extends Activity {
         }
         d.beginTransaction();
         try {
-            for (String g : GAMES) {
+            for (int gi = 0; gi < GAMES.length; gi++) {
+                String g = GAMES[gi];
                 try (BufferedReader r = new BufferedReader(new InputStreamReader(
                         getAssets().open(g + ".tsv"), StandardCharsets.UTF_8))) {
                     String line;
@@ -202,6 +260,11 @@ public class MainActivity extends Activity {
                         v.put("nama", p[1].trim());
                         v.put("kodename", p[2].trim());
                         v.put("info", p.length > 3 ? p[3].trim() : "");
+                        int pv = -1;
+                        if (p.length > 4) { try { pv = Integer.parseInt(p[4].trim()); } catch (Exception ignored2) { } }
+                        v.put("pratinjau", pv);
+                        v.put("label", p.length > 5 ? p[5].trim() : "");
+                        v.put("penjelasan", p.length > 6 ? p[6].trim() : "");
                         // Indeks pencarian ternormalisasi: garis bawah dan
                         // spasi setara di kedua sisi, jadi "ff coin texture"
                         // menemukan ff_coin_texture dan sebaliknya. Batas
@@ -239,38 +302,56 @@ public class MainActivity extends Activity {
         pendingJump = -1;
         jumpScrollTo = -1;
         rowsBase = 0;
+        totalRows = 0;
         adapter.rows.clear();
         adapter.notifyDataSetChanged();
-        loadPage(true);
+        fetchWindow(0, WINDOW, 0, true, true);
     }
 
-    private void loadPage(boolean first) {
-        if (loading || endReached) return;
+    // Jendela baris termuat: lompat scrollbar memuat WINDOW baris
+    // sekaligus (target di seperempat awal) agar seretan lanjutan
+    // tetap di dalam jendela dan tidak query berulang-ulang.
+    private static final int WINDOW = 240;
+
+    /** Muat jendela baris [offset, offset+limit). Daftar lama TIDAK
+     *  dikosongkan selagi query jalan: baris yang sedang tampil tetap
+     *  terlihat sampai halaman tujuan siap, lalu ditukar sekaligus.
+     *  Ini yang mencegah daftar kosong lama saat scrollbar digeser
+     *  cepat (sebelumnya adapter dikosongkan di awal setiap lompatan
+     *  dan halaman perantara dibuang, jadi kosong selama jari gerak).
+     *  COUNT hanya saat reload/filter berubah, bukan tiap lompatan. */
+    private void fetchWindow(final int offset, final int limit,
+                             final int scrollTarget, final boolean replace,
+                             final boolean countTotal) {
+        if (loading) { if (replace) pendingJump = scrollTarget; return; }
         loading = true;
-        final int offset = rowsBase + adapter.rows.size();
         final String q = query, j = jenis;
         final int g = game;
-        Executors.newSingleThreadExecutor().execute(() -> {
+        dbExec.execute(() -> {
             List<Row> page = new ArrayList<>();
-            int total = 0;
+            int total = -1;
             try {
                 SQLiteDatabase d = db.getReadableDatabase();
                 List<String> args = new ArrayList<>();
                 String where = whereSql(args);
-                try (Cursor c = d.rawQuery("SELECT COUNT(*) FROM aset WHERE " + where,
-                        args.toArray(new String[0]))) {
-                    if (c.moveToFirst()) total = c.getInt(0);
+                if (countTotal) {
+                    try (Cursor c = d.rawQuery("SELECT COUNT(*) FROM aset WHERE " + where,
+                            args.toArray(new String[0]))) {
+                        if (c.moveToFirst()) total = c.getInt(0);
+                    }
                 }
                 List<String> args2 = new ArrayList<>(args);
-                args2.add(String.valueOf(PAGE));
+                args2.add(String.valueOf(limit));
                 args2.add(String.valueOf(offset));
                 try (Cursor c = d.rawQuery(
-                        "SELECT jenis,nama,kodename,info FROM aset WHERE " + where
+                        "SELECT jenis,nama,kodename,info,pratinjau,label,penjelasan FROM aset WHERE " + where
                                 + " ORDER BY nama LIMIT ? OFFSET ?",
                         args2.toArray(new String[0]))) {
                     while (c.moveToNext()) {
                         page.add(new Row(c.getString(0), c.getString(1),
-                                c.getString(2), c.getString(3)));
+                                c.getString(2), c.getString(3), c.getInt(4),
+                                c.getString(5) == null ? "" : c.getString(5), g,
+                                c.getString(6) == null ? "" : c.getString(6)));
                     }
                 }
             } catch (Exception ignored) { }
@@ -278,28 +359,32 @@ public class MainActivity extends Activity {
             main.post(() -> {
                 loading = false;
                 if (g != game || !q.equals(query) || (j == null ? jenis != null : !j.equals(jenis))) return;
-                // Seretan sudah pindah jauh selagi halaman ini dimuat:
-                // buang halaman perantara, langsung muat tujuan terbaru.
-                if (pendingJump >= 0 && (pendingJump < rowsBase
-                        || pendingJump >= rowsBase + page.size())) {
+                if (totalF >= 0) totalRows = totalF;
+                // Jari sudah pindah keluar jendela yang baru tiba:
+                // jangan tampilkan halaman perantara, langsung muat
+                // tujuan terbaru. Baris lama tetap tampil (tidak kosong).
+                if (replace && pendingJump >= 0
+                        && (pendingJump < offset || pendingJump >= offset + page.size())) {
                     int target = pendingJump;
                     pendingJump = -1;
-                    totalRows = totalF;
-                    rowsBase = (target / PAGE) * PAGE;
-                    jumpScrollTo = target;
-                    endReached = false;
-                    adapter.rows.clear();
-                    adapter.notifyDataSetChanged();
-                    loadPage(true);
+                    fetchWindow(windowStart(target), WINDOW, target, true, false);
                     return;
                 }
-                int start = adapter.rows.size();
-                adapter.rows.addAll(page);
-                adapter.notifyItemRangeInserted(start, page.size());
-                endReached = page.size() < PAGE;
-                totalRows = totalF;
-                if (jumpScrollTo >= rowsBase && jumpScrollTo < rowsBase + adapter.rows.size()) {
-                    lm.scrollToPositionWithOffset(jumpScrollTo - rowsBase, 0);
+                if (replace) {
+                    rowsBase = offset;
+                    adapter.rows.clear();
+                    adapter.rows.addAll(page);
+                    adapter.notifyDataSetChanged();
+                    endReached = offset + page.size() >= totalRows;
+                    if (scrollTarget >= rowsBase && scrollTarget < rowsBase + adapter.rows.size()) {
+                        lm.scrollToPositionWithOffset(scrollTarget - rowsBase, 0);
+                    }
+                } else {
+                    int startAt = adapter.rows.size();
+                    adapter.rows.addAll(page);
+                    adapter.notifyItemRangeInserted(startAt, page.size());
+                    endReached = page.size() < limit
+                            || rowsBase + adapter.rows.size() >= totalRows;
                 }
                 jumpScrollTo = -1;
                 if (pendingJump >= 0) {
@@ -309,10 +394,10 @@ public class MainActivity extends Activity {
                 }
                 if (!scrollDragging) updateScrollbar();
                 info.setText(String.format(Locale.US, "%s · %,d aset%s · ketuk baris = preview + petunjuk · tombol kanan = salin · seret scrollbar = geser cepat",
-                        GAME_LABELS[game], totalF,
+                        GAME_LABELS[game], totalRows,
                         jenis != null ? " · " + jenis : ""));
-                empty.setVisibility(totalF == 0 ? View.VISIBLE : View.GONE);
-                if (totalF == 0) {
+                empty.setVisibility(totalRows == 0 ? View.VISIBLE : View.GONE);
+                if (totalRows == 0) {
                     empty.setText(query.isEmpty()
                             ? "Belum ada data aset."
                             : "Tidak ada aset cocok dengan \"" + query + "\". Coba kata lain atau ganti tab.");
@@ -321,10 +406,20 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** Lompat scrollbar real-time: daftar mengikuti jari saat digeser,
-     *  bukan menunggu jari dilepas. Di dalam jendela termuat = gulir
-     *  seketika; di luar = muat halaman tujuan langsung (query LIMIT),
-     *  target terbaru menang bila jari terus bergerak (pendingJump). */
+    private int windowStart(int target) {
+        int start = Math.max(0, target - WINDOW / 4);
+        if (totalRows > 0) start = Math.min(start, Math.max(0, totalRows - WINDOW));
+        return start;
+    }
+
+    private void loadPage(boolean first) {
+        if (loading || endReached) return;
+        fetchWindow(rowsBase + adapter.rows.size(), PAGE, -1, false, false);
+    }
+
+    /** Lompat scrollbar real-time: di dalam jendela termuat = gulir
+     *  seketika; di luar = muat jendela tujuan langsung tanpa
+     *  mengosongkan daftar, target terbaru menang (pendingJump). */
     private void jumpTo(int position) {
         if (totalRows <= 0) return;
         int target = Math.max(0, Math.min(position, totalRows - 1));
@@ -337,17 +432,14 @@ public class MainActivity extends Activity {
         }
         if (loading) { pendingJump = target; return; }
         lastDragJumpMs = System.currentTimeMillis();
-        rowsBase = (target / PAGE) * PAGE;
         jumpScrollTo = target;
-        endReached = false;
-        adapter.rows.clear();
-        adapter.notifyDataSetChanged();
-        loadPage(true);
+        fetchWindow(windowStart(target), WINDOW, target, true, false);
     }
 
-    /** Permintaan lompat dari seretan: seketika, kecuali muat halaman
+    /** Permintaan lompat dari seretan: seketika, kecuali muat jendela
      *  baru dibatasi 40 ms sekali agar seretan sangat cepat tidak
-     *  membanjiri SQLite; target terakhir tetap dieksekusi (flush). */
+     *  membanjiri SQLite; target terakhir tetap dieksekusi (flush).
+     *  Selama menunggu, baris lama tetap tampil. */
     private void requestDragJump(int target) {
         boolean inWindow = target >= rowsBase && target < rowsBase + adapter.rows.size();
         long now = System.currentTimeMillis();
@@ -703,40 +795,42 @@ public class MainActivity extends Activity {
         detailOverlay = new FrameLayout(this);
         detailOverlay.setBackgroundColor(0xB3000000);
         detailOverlay.setVisibility(View.GONE);
-        detailOverlay.setOnClickListener(v -> detailOverlay.setVisibility(View.GONE));
+        // Pencet sembarang di luar kartu TIDAK menutup popup; hanya
+        // tombol Tutup atau tombol back yang menutupnya.
+        detailOverlay.setOnClickListener(v -> { });
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(glass(0xF21E1B4B, 20));
         card.setPadding(dp(20), dp(20), dp(20), dp(20));
         card.setOnClickListener(v -> { });
         detailThumb = new ImageView(this);
-        detailThumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        detailThumb.setScaleType(ImageView.ScaleType.FIT_CENTER);
         detailThumb.setBackground(glass(0x33FFFFFF, 14));
         card.addView(detailThumb, new LinearLayout.LayoutParams(-1, dp(220)));
         detailNote = new TextView(this);
+        detailNote.setTextIsSelectable(true);
         detailNote.setTextColor(inkSoft); detailNote.setTextSize(12);
         detailNote.setPadding(0, dp(8), 0, 0);
         card.addView(detailNote);
         detailNama = new TextView(this);
+        detailNama.setTextIsSelectable(true);
         detailNama.setTextColor(ink); detailNama.setTextSize(19);
         detailNama.setTypeface(Typeface.DEFAULT_BOLD);
         detailNama.setPadding(0, dp(10), 0, 0);
         card.addView(detailNama);
         detailKode = new TextView(this);
+        detailKode.setTextIsSelectable(true);
         detailKode.setTextColor(inkSoft); detailKode.setTextSize(13);
         detailKode.setTypeface(Typeface.MONOSPACE);
         card.addView(detailKode);
         detailDesc = new TextView(this);
+        detailDesc.setTextIsSelectable(true);
         detailDesc.setTextColor(inkSoft); detailDesc.setTextSize(13.5f);
         detailDesc.setPadding(0, dp(8), 0, dp(16));
         card.addView(detailDesc);
         LinearLayout buttons = new LinearLayout(this);
         buttons.addView(detailButton("Salin kodename", true, v -> { if (detailRow != null) copy("Kodename", detailRow.kodename); }),
                 new LinearLayout.LayoutParams(0, -2, 1));
-        TextView copyName = detailButton("Salin nama", false, v -> { if (detailRow != null) copy("Nama aset", detailRow.nama); });
-        LinearLayout.LayoutParams cnLp = new LinearLayout.LayoutParams(0, -2, 1);
-        cnLp.leftMargin = dp(10);
-        buttons.addView(copyName, cnLp);
         card.addView(buttons);
         TextView close = detailButton("Tutup", false, v -> detailOverlay.setVisibility(View.GONE));
         LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(-1, -2);
@@ -754,14 +848,128 @@ public class MainActivity extends Activity {
 
     private void showDetail(Row r) {
         detailRow = r;
-        detailThumb.setImageBitmap(preview(r));
-        detailNote.setText(hasRealPreview(r) ? "Preview gambar asli aset ini"
+        loadPreview(detailThumb, r);
+        detailNote.setText(r.pratinjau >= 0
+                ? (r.label.isEmpty() ? "Preview gambar asli aset ini" : r.label)
                 : "Preview penanda jenis — gambar asli aset ini belum ada di paket");
         detailNama.setText(r.nama.isEmpty() ? "(tanpa nama)" : r.nama);
         detailKode.setText(r.kodename);
-        detailDesc.setText(r.jenis + (r.info.isEmpty() ? "" : " · " + r.info) + "\n"
-                + RustCore.describe(r.jenis, r.nama) + "\n" + RustCore.editHint(r.jenis));
+        detailDesc.setText(detailInfo(r));
         detailOverlay.setVisibility(View.VISIBLE);
+    }
+
+
+    /** Informasi detail selengkap mungkin: identitas aset, isi,
+     *  logika game yang memakai aset ini, cara edit, dan hasil edit
+     *  di dalam game. Dipetakan per jenis untuk FF22LAN & BUSSID.
+     *  Semua teks ini bisa dipilih dan disalin. */
+    private String detailInfo(Row r) {
+        StringBuilder b = new StringBuilder();
+        b.append("Game: ").append(GAME_LABELS[r.game]).append("\n");
+        b.append("Jenis: ").append(r.jenis).append("\n");
+        b.append("Nama aset: ").append(r.nama.isEmpty() ? "(tanpa nama)" : r.nama).append("\n");
+        b.append("Kodename (nama file aset Unity): ").append(r.kodename).append("\n");
+        if (!r.info.isEmpty()) b.append("Info aset: ").append(r.info).append("\n");
+        if (!r.label.isEmpty()) b.append("Preview: ").append(r.label).append("\n");
+        b.append("\nIsi aset:\n").append(RustCore.describe(r.jenis, r.nama)).append("\n");
+        if (!r.penjelasan.isEmpty())
+            b.append("\nPenjelasan aset ini:\n").append(r.penjelasan).append("\n");
+        b.append("\nLogika game:\n").append(logikaGame(r)).append("\n");
+        b.append("\nCara edit:\n").append(RustCore.editHint(r.jenis)).append("\n");
+        b.append("\nHasil edit di game:\n").append(hasilEdit(r));
+        return b.toString();
+    }
+
+    private String logikaGame(Row r) {
+        switch (r.jenis) {
+            case "Tekstur": case "Texture2D": case "Sprite": case "Cubemap": case "Font":
+                return "Gambar ini ditempel game ke permukaan model/UI lewat material atau sprite. "
+                        + "Kodename adalah alamat file-nya: game memuat file bernama kodename ini, "
+                        + "jadi mengganti isi file yang sama mengubah tampilan tanpa mengubah kode. "
+                        + "Ukuran/format salah membuat tekstur gagal dimuat (pink/hitam) atau game crash.";
+            case "Mesh 3D": case "Mesh":
+                return "Bentuk 3D (titik + segitiga) yang dirender game; material/tekstur memberi warnanya, "
+                        + "collision terpisah menentukan tabrakannya. Mengubah mesh mengubah bentuk terlihat, "
+                        + "bukan kekuatan/kecepatan. Jumlah titik/segitiga berubah bisa membuat impor gagal.";
+            case "Collision":
+                return "Kotak/kapsul tabrakan prefab ini: menentukan pemain/peluru/kendaraan berhenti, "
+                        + "menembus, atau memicu zona (trigger). Info Pakai/Latar di atas menunjukkan "
+                        + "kegunaan dan prefab asalnya. Collision map utama ada di berkas level tanpa kodename, "
+                        + "jadi edit di sini hanya prefab berkodename. Di server resmi hasil edit tidak berlaku; "
+                        + "di LAN/lokal bisa membuat tembus dinding atau tersangkut.";
+            case "Audio": case "AudioClip":
+                return "Bunyi yang diputar game saat kejadian tertentu (musik, tembakan, UI, suara karakter). "
+                        + "Durasi/ukuran berubah bisa membuat bunyi terpotong, terlambat, atau gagal dimuat.";
+            case "Material":
+                return "Pengaturan permukaan model: tekstur utama, warna, kilap, pantulan, transparansi. "
+                        + "Satu material bisa dipakai banyak model; mengubahnya mengubah semua pemakainya.";
+            case "PhysicMaterial":
+                return "Angka gesekan (friction) dan pantulan (bounciness) permukaan saat tabrakan fisika: "
+                        + "menentukan licin/kesatnya jalan, dinding, dan benda. Nilai ekstrem membuat kendaraan "
+                        + "meluncur tak terkendali atau memantul berlebihan.";
+            case "GameObject": case "Prefab Bus":
+                return "Objek scene/prefab: wadah komponen (mesh, material, collision, skrip, anak objek). "
+                        + "Namanya dirujuk logika game; menghapus/merenama bisa membuat objek hilang atau game error. "
+                        + "Tampilan diubah lewat mesh/material/tekstur anaknya, perilaku lewat skrip/prefabnya.";
+            case "MonoScript":
+                return "Kelas kode logika game (C#). Nama kelas/namespace dirujuk komponen di scene. "
+                        + "Ini bukan aset tampilan: mengubahnya dari file aset tidak mengubah perilaku; "
+                        + "logika diubah lewat kode/server, bukan kodename.";
+            case "MonoBehaviour":
+                return "Data isian komponen skrip pada objek (angka, rujukan, pengaturan). "
+                        + "Nilainya dibaca logika game saat objek aktif; nilai salah bisa membuat fitur mati/error.";
+            case "AnimationClip": case "AnimatorController": case "Avatar":
+                return "Gerakan animasi dan aturan perpindahannya (state machine + tulang/avatar). "
+                        + "Struktur tulang/klip harus cocok dengan model; tidak cocok membuat gerakan kaku, "
+                        + "patah, atau model diam.";
+            case "AssetBundle":
+                return "Paket bundle berisi banyak aset; game memuat isinya berdasarkan nama bundle ini. "
+                        + "Mengganti/menghapus bundle menghilangkan semua aset di dalamnya sekaligus.";
+            case "TextAsset":
+                return "Berkas teks/data yang dibaca game (konfigurasi/tabel). Format salah bisa membuat "
+                        + "fitur yang membacanya gagal atau memakai nilai bawaan.";
+            default:
+                return "Aset " + r.jenis + " yang dimuat game dari file berkodename ini. "
+                        + "Cadangan dulu sebelum edit; pertahankan ukuran dan struktur berkas.";
+        }
+    }
+
+    private String hasilEdit(Row r) {
+        switch (r.jenis) {
+            case "Tekstur": case "Texture2D": case "Sprite": case "Cubemap": case "Font":
+                return "Tampilan permukaan/UI yang memakai gambar ini berubah sesuai gambar baru, "
+                        + "di semua tempat yang memakai kodename sama. Bentuk, tabrakan, dan kekuatan tidak berubah.";
+            case "Mesh 3D": case "Mesh":
+                return "Bentuk model terlihat berubah; tekstur lama tetap ditempel mengikuti UV lama, "
+                        + "collision lama tetap berlaku sehingga bentuk terlihat dan tabrakan bisa tidak sama.";
+            case "Collision":
+                return "PERCOBAAN: area tabrakan/trigger prefab berubah (lebih besar = lebih menghalangi, "
+                        + "lebih kecil = bisa ditembus). Hanya terbukti di perangkatmu; cadangan dulu.";
+            case "Audio": case "AudioClip":
+                return "Bunyi kejadian itu berganti bunyi baru; kejadian dan timing pemicunya tidak berubah.";
+            case "Material":
+                return "Warna/kilap/pantulan semua model pemakai material ini berubah sekaligus.";
+            case "PhysicMaterial":
+                return "Rasa tabrakan permukaan berubah: lebih licin/kesat atau lebih memantul, "
+                        + "terasa saat kendaraan/benda menyentuhnya.";
+            case "GameObject": case "Prefab Bus":
+                return "Mengubah anak/komponennya mengubah tampilan/perilaku objek ini di scene; "
+                        + "menghapus/merenama berisiko objek hilang atau game error.";
+            case "MonoScript":
+                return "Tidak ada hasil dari edit aset; perilaku game hanya berubah lewat kode/server.";
+            case "MonoBehaviour":
+                return "Pengaturan komponen berubah sesuai nilai baru saat objek aktif; "
+                        + "nilai di luar rentang bisa membuat fitur tidak bekerja.";
+            case "AnimationClip": case "AnimatorController": case "Avatar":
+                return "Gerakan model berubah mengikuti klip/state baru bila tulang cocok; "
+                        + "bila tidak cocok gerakan rusak/diam.";
+            case "AssetBundle":
+                return "Semua aset di dalam bundle ikut berganti/hilang sekaligus; risiko paling besar, cadangan wajib.";
+            case "TextAsset":
+                return "Data yang dibaca game berubah; format harus sama persis agar tetap terbaca.";
+            default:
+                return "Hasil mengikuti jenis asetnya; uji di perangkat dan simpan cadangan berkas asli.";
+        }
     }
 
     @Override
@@ -892,17 +1100,20 @@ public class MainActivity extends Activity {
             Row r = rows.get(pos);
             h.nama.setText(r.nama.isEmpty() ? "(tanpa nama)" : r.nama);
             h.kode.setText(r.kodename);
-            h.desc.setText(RustCore.describe(r.jenis, r.nama));
+            String pj = r.penjelasan;
+            int titik = pj.indexOf(". ");
+            h.desc.setText(pj.isEmpty() ? RustCore.describe(r.jenis, r.nama)
+                    : (titik > 0 ? pj.substring(0, titik + 1) : pj));
             h.meta.setText(r.jenis);
             String ringkas = ringkasInfo(r);
             h.infoLine.setText(ringkas);
             h.infoLine.setVisibility(ringkas.isEmpty() ? View.GONE : View.VISIBLE);
-            h.thumb.setImageBitmap(preview(r));
+            loadPreview(h.thumb, r);
             h.thumb.setVisibility(View.VISIBLE);
             h.thumb.setContentDescription("Preview " + r.nama);
             h.thumb.setOnClickListener(v -> showDetail(r));
             h.itemView.setOnClickListener(v -> showDetail(r));
-            h.itemView.setOnLongClickListener(v -> { copy("Nama aset", r.nama); return true; });
+            h.itemView.setOnLongClickListener(v -> { copy("Kodename", r.kodename); return true; });
             h.copyBtn.setOnClickListener(v -> copy("Kodename", r.kodename));
         }
 

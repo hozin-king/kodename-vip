@@ -34,3 +34,18 @@ bentuk dan latar lengkap tetap di detail.
 v1.0.4: pencarian menganggap garis bawah dan spasi setara, jadi
 "ff coin texture" menemukan ff_coin_texture dan sebaliknya;
 pemisah berulang juga dirapatkan.
+
+v1.0.5: preview gambar asli SEMUA aset (bukan lagi 13 contoh):
+FF22LAN 9.526 baris (tekstur asli, render mesh, waveform audio,
+diagram collision) dan BUSSID 10.257 baris (tekstur/sprite asli,
+render mesh/GameObject, nilai PhysicMaterial, kartu MonoScript,
+diagram komponen, dll), atlas WebP tile 96x96 di assets/pratinjau/.
+Kodename BUSSID diperbaiki jadi nama file aset Unity (bundle
+default/d_jateng/dst, sharedassets/level, hash); nama "(Instance)"
+diganti nama objek/perujuk aslinya. Yang disalin selalu kodename,
+bukan nama aset. Scrollbar digeser cepat tidak lagi mengosongkan
+daftar: baris lama tetap tampil sampai jendela tujuan siap.
+Detail rapi: semua teks bisa dipilih/disalin, popup hanya tutup
+lewat tombol Tutup/back, info lengkap (isi, penjelasan khusus aset
+itu, logika game, cara edit, hasil edit). Penjelasan tiap aset
+khusus (nama, kodename, data terukur), tidak sama semua.
