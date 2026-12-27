@@ -10,3 +10,7 @@ SQLite terindeks berpaging, tema glassmorphism.
 
 Build dan rilis hanya lewat GitHub Actions; keystore hanya di Secrets
 (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`).
+
+v1.0.1: toast sendiri tidak menumpuk, preview langsung di setiap baris
+(ketuk gambar untuk detail besar), scrollbar kanan jelas yang bisa
+diseret untuk geser cepat ke posisi mana pun.
