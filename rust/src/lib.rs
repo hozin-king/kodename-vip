@@ -113,11 +113,14 @@ pub fn preview_index(kodename: &str) -> i32 {
     PRATINJAU.iter().position(|k| *k == kodename).map(|i| i as i32).unwrap_or(-1)
 }
 
-/// Normalisasi kata pencarian: huruf kecil, spasi rapat, buang tanda liar SQL.
+/// Normalisasi kata pencarian: huruf kecil; garis bawah dan spasi setara
+/// (ff coin texture = ff_coin_texture), pemisah berulang dirapatkan,
+/// tanda liar SQL dibuang. Dipakai untuk query dan teks indeks SQLite.
 pub fn normalize_query(q: &str) -> String {
     q.to_lowercase()
         .chars()
-        .filter(|c| *c != '%' && *c != '_' && *c != '\\')
+        .filter(|c| *c != '%' && *c != '\\')
+        .map(|c| if c == '_' { ' ' } else { c })
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -187,5 +190,9 @@ mod tests {
         assert_eq!(preview_index("b8b5eb458e2f2e240adb05576259e4d4"), 6);
         assert_eq!(preview_index("tidak-ada"), -1);
         assert_eq!(normalize_query("  AK47 %_ "), "ak47");
+        assert_eq!(normalize_query("ff coin texture"), "ff coin texture");
+        assert_eq!(normalize_query("ff_coin_texture"), "ff coin texture");
+        assert_eq!(normalize_query("FF__coin  texture"), "ff coin texture");
+        assert_eq!(normalize_query("ff _ coin"), "ff coin");
     }
 }
