@@ -18,8 +18,9 @@ jobs:
           unzip -o kodename-v1.0.6.zip
           rm kodename-v1.0.6.zip
           rm .github/workflows/ekstrak-v106.yml
-          grep -E 'version(Code|Name)' app/build.gradle || true
-          grep -Eq "versionName[[:space:]]+['\"]1\.0\.6['\"]" app/build.gradle
+          grep -E 'version(Code|Name)' app/build.gradle
+          grep -Eq 'versionName[[:space:]]*=[[:space:]]*"1\.0\.6"' app/build.gradle
+          grep -Eq 'versionCode[[:space:]]*=[[:space:]]*7' app/build.gradle
           echo "Pratinjau: $(ls app/src/main/assets/pratinjau | wc -l) file"
           git config user.name 'hozin-king'
           git config user.email 'hozin-king@users.noreply.github.com'
