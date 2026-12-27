@@ -20,3 +20,13 @@ Build dan rilis hanya lewat GitHub Actions; keystore hanya di Secrets
 v1.0.1: toast sendiri tidak menumpuk, preview langsung di setiap baris
 (ketuk gambar untuk detail besar), scrollbar kanan jelas yang bisa
 diseret untuk geser cepat ke posisi mana pun.
+
+v1.0.3: ikon aplikasi asli (mahkota emas + huruf K di latar ungu
+glassmorphism, adaptive icon + PNG semua kepadatan) menggantikan ikon
+bawaan Android. Ketuk baris membuka preview gambar, keterangan, dan
+petunjuk edit; menyalin kodename lewat tombol kanan baris atau tombol
+di detail, tekan lama baris menyalin nama aset. Scrollbar real-time:
+daftar bergerak mengikuti jari saat digeser, bukan menunggu dilepas.
+Baris collision terbaca: nama membungkus 2 baris, info komposisi +
+layer + kegunaan membungkus di bawahnya, jenis jadi chip pendek;
+bentuk dan latar lengkap tetap di detail.
