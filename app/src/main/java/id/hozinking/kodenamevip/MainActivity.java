@@ -45,6 +45,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
@@ -128,6 +129,14 @@ public class MainActivity extends Activity {
     private View scrollThumb;
     private TextView scrollBubble;
     private boolean scrollDragging = false;
+    // Scrollbar real-time: target seretan terbaru yang belum dimuat,
+    // posisi persis yang harus dituju sesudah halaman lompatan tiba,
+    // dan throttle muat halaman antar-halaman saat jari bergerak cepat.
+    private int pendingJump = -1;
+    private int jumpScrollTo = -1;
+    private long lastDragJumpMs = 0;
+    private boolean dragFlushScheduled = false;
+    private final ExecutorService dbExec = Executors.newSingleThreadExecutor();
 
     private TextView info;
     private TextView empty;
@@ -164,7 +173,7 @@ public class MainActivity extends Activity {
         db = new AsetDb(this);
         setContentView(buildUi());
         info.setText("Menyiapkan daftar aset…");
-        Executors.newSingleThreadExecutor().execute(() -> {
+        dbExec.execute(() -> {
             ensureImported();
             main.post(() -> { refreshTabs(); buildChips(); reload(); });
         });
@@ -218,6 +227,8 @@ public class MainActivity extends Activity {
 
     private void reload() {
         endReached = false;
+        pendingJump = -1;
+        jumpScrollTo = -1;
         rowsBase = 0;
         adapter.rows.clear();
         adapter.notifyDataSetChanged();
@@ -258,13 +269,37 @@ public class MainActivity extends Activity {
             main.post(() -> {
                 loading = false;
                 if (g != game || !q.equals(query) || (j == null ? jenis != null : !j.equals(jenis))) return;
+                // Seretan sudah pindah jauh selagi halaman ini dimuat:
+                // buang halaman perantara, langsung muat tujuan terbaru.
+                if (pendingJump >= 0 && (pendingJump < rowsBase
+                        || pendingJump >= rowsBase + page.size())) {
+                    int target = pendingJump;
+                    pendingJump = -1;
+                    totalRows = totalF;
+                    rowsBase = (target / PAGE) * PAGE;
+                    jumpScrollTo = target;
+                    endReached = false;
+                    adapter.rows.clear();
+                    adapter.notifyDataSetChanged();
+                    loadPage(true);
+                    return;
+                }
                 int start = adapter.rows.size();
                 adapter.rows.addAll(page);
                 adapter.notifyItemRangeInserted(start, page.size());
                 endReached = page.size() < PAGE;
                 totalRows = totalF;
-                updateScrollbar();
-                info.setText(String.format(Locale.US, "%s · %,d aset%s · ketuk baris = salin · ketuk gambar = preview · seret scrollbar = geser cepat",
+                if (jumpScrollTo >= rowsBase && jumpScrollTo < rowsBase + adapter.rows.size()) {
+                    lm.scrollToPositionWithOffset(jumpScrollTo - rowsBase, 0);
+                }
+                jumpScrollTo = -1;
+                if (pendingJump >= 0) {
+                    int target = pendingJump;
+                    pendingJump = -1;
+                    jumpTo(target);
+                }
+                if (!scrollDragging) updateScrollbar();
+                info.setText(String.format(Locale.US, "%s · %,d aset%s · ketuk baris = preview + petunjuk · tombol kanan = salin · seret scrollbar = geser cepat",
                         GAME_LABELS[game], totalF,
                         jenis != null ? " · " + jenis : ""));
                 empty.setVisibility(totalF == 0 ? View.VISIBLE : View.GONE);
@@ -277,21 +312,52 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** Lompat cepat dari scrollbar: muat halaman di posisi tujuan langsung. */
+    /** Lompat scrollbar real-time: daftar mengikuti jari saat digeser,
+     *  bukan menunggu jari dilepas. Di dalam jendela termuat = gulir
+     *  seketika; di luar = muat halaman tujuan langsung (query LIMIT),
+     *  target terbaru menang bila jari terus bergerak (pendingJump). */
     private void jumpTo(int position) {
         if (totalRows <= 0) return;
-        if (loading) { main.postDelayed(() -> jumpTo(position), 150); return; }
         int target = Math.max(0, Math.min(position, totalRows - 1));
         if (target >= rowsBase && target < rowsBase + adapter.rows.size()) {
+            pendingJump = -1;
+            jumpScrollTo = -1;
             lm.scrollToPositionWithOffset(target - rowsBase, 0);
-            updateScrollbar();
+            if (!scrollDragging) updateScrollbar();
             return;
         }
+        if (loading) { pendingJump = target; return; }
+        lastDragJumpMs = System.currentTimeMillis();
         rowsBase = (target / PAGE) * PAGE;
+        jumpScrollTo = target;
         endReached = false;
         adapter.rows.clear();
         adapter.notifyDataSetChanged();
         loadPage(true);
+    }
+
+    /** Permintaan lompat dari seretan: seketika, kecuali muat halaman
+     *  baru dibatasi 40 ms sekali agar seretan sangat cepat tidak
+     *  membanjiri SQLite; target terakhir tetap dieksekusi (flush). */
+    private void requestDragJump(int target) {
+        boolean inWindow = target >= rowsBase && target < rowsBase + adapter.rows.size();
+        long now = System.currentTimeMillis();
+        if (inWindow || loading || now - lastDragJumpMs >= 40) {
+            jumpTo(target);
+            return;
+        }
+        pendingJump = target;
+        if (!dragFlushScheduled) {
+            dragFlushScheduled = true;
+            main.postDelayed(() -> {
+                dragFlushScheduled = false;
+                if (pendingJump >= 0 && !loading) {
+                    int t = pendingJump;
+                    pendingJump = -1;
+                    jumpTo(t);
+                }
+            }, 40);
+        }
     }
 
     private List<String> jenisList() {
@@ -353,7 +419,7 @@ public class MainActivity extends Activity {
         title.setTypeface(Typeface.DEFAULT_BOLD);
         titles.addView(title);
         TextView sub = new TextView(this);
-        sub.setText("Kodename aset multi game. Cari hash/nama, ketuk salin kodename.");
+        sub.setText("Kodename aset multi game. Cari hash/nama, ketuk baris untuk preview dan petunjuk.");
         sub.setTextColor(inkSoft);
         sub.setTextSize(13);
         titles.addView(sub);
@@ -453,7 +519,7 @@ public class MainActivity extends Activity {
         rv.setAdapter(adapter);
         rv.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override public void onScrolled(RecyclerView r, int dx, int dy) {
-                if (dy > 0 && lm.findLastVisibleItemPosition() >= adapter.rows.size() - 12) {
+                if (!scrollDragging && dy > 0 && lm.findLastVisibleItemPosition() >= adapter.rows.size() - 12) {
                     loadPage(false);
                 }
                 if (!scrollDragging) updateScrollbar();
@@ -490,11 +556,14 @@ public class MainActivity extends Activity {
                 FrameLayout.LayoutParams blp = (FrameLayout.LayoutParams) scrollBubble.getLayoutParams();
                 blp.topMargin = Math.max(dp(4), Math.min(listBox.getHeight() - dp(44), Math.round(e.getY()) - dp(18)));
                 scrollBubble.setLayoutParams(blp);
+                // Real-time: daftar bergerak mengikuti jari sekarang juga.
+                requestDragJump(target);
                 return true;
             }
             if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) {
                 scrollDragging = false;
                 scrollBubble.setVisibility(View.GONE);
+                pendingJump = -1;
                 jumpTo(target);
                 return true;
             }
@@ -664,9 +733,13 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(-1, -2);
         closeLp.topMargin = dp(10);
         card.addView(close, closeLp);
+        android.widget.ScrollView detailScroll = new android.widget.ScrollView(this);
+        detailScroll.setFillViewport(false);
+        detailScroll.addView(card, new android.widget.ScrollView.LayoutParams(-1, -2));
         FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
         cardLp.leftMargin = dp(20); cardLp.rightMargin = dp(20);
-        detailOverlay.addView(card, cardLp);
+        cardLp.topMargin = dp(24); cardLp.bottomMargin = dp(24);
+        detailOverlay.addView(detailScroll, cardLp);
         rootFrame.addView(detailOverlay, new FrameLayout.LayoutParams(-1, -1));
     }
 
@@ -689,23 +762,40 @@ public class MainActivity extends Activity {
         } else super.onBackPressed();
     }
 
+    /** Ringkasan info untuk baris daftar: collision = komposisi collider
+     *  + layer + kegunaan (kalimat Pakai pertama); bentuk/latar lengkap
+     *  tetap di detail. Jenis lain = info apa adanya. */
+    private String ringkasInfo(Row r) {
+        if (r.info == null || r.info.isEmpty()) return "";
+        if (!r.jenis.equals("Collision")) return r.info;
+        int pakai = r.info.indexOf("Pakai:");
+        if (pakai < 0) return r.info;
+        String kepala = r.info.substring(0, pakai).replace(" • ", " · ").trim();
+        if (kepala.endsWith("·")) kepala = kepala.substring(0, kepala.length() - 1).trim();
+        String guna = r.info.substring(pakai);
+        int bentuk = guna.indexOf(". Bentuk:");
+        int latar = guna.indexOf(" • Latar:");
+        int akhir = bentuk >= 0 ? bentuk + 1 : (latar >= 0 ? latar : guna.length());
+        return kepala + " · " + guna.substring(0, akhir).trim();
+    }
+
     private final class AsetAdapter extends RecyclerView.Adapter<AsetAdapter.Holder> {
         final List<Row> rows = new ArrayList<>();
 
         final class Holder extends RecyclerView.ViewHolder {
-            final TextView nama, kode, meta, desc;
+            final TextView nama, kode, meta, desc, infoLine;
             final ImageView thumb;
             final ImageButton copyBtn;
-            Holder(View v, TextView n, TextView k, TextView m, TextView d, ImageButton b, ImageView t) {
-                super(v); nama = n; kode = k; meta = m; desc = d; copyBtn = b; thumb = t;
+            Holder(View v, TextView n, TextView k, TextView m, TextView d, TextView i, ImageButton b, ImageView t) {
+                super(v); nama = n; kode = k; meta = m; desc = d; infoLine = i; copyBtn = b; thumb = t;
             }
         }
 
         @Override
         public Holder onCreateViewHolder(ViewGroup parent, int viewType) {
             LinearLayout row = new LinearLayout(parent.getContext());
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(16), dp(11), dp(8), dp(11));
+            row.setGravity(Gravity.TOP);
+            row.setPadding(dp(14), dp(11), dp(6), dp(11));
             row.setBackgroundResource(android.R.drawable.list_selector_background);
 
             ImageView thumb = new ImageView(parent.getContext());
@@ -720,30 +810,52 @@ public class MainActivity extends Activity {
             nama.setTextColor(ink);
             nama.setTextSize(15);
             nama.setTypeface(Typeface.DEFAULT_BOLD);
-            nama.setSingleLine(true);
+            nama.setMaxLines(2);
             nama.setEllipsize(TextUtils.TruncateAt.END);
+            nama.setLineSpacing(0, 1.05f);
             texts.addView(nama);
-            TextView desc = new TextView(parent.getContext());
-            desc.setTextColor(inkSoft);
-            desc.setTextSize(12);
-            desc.setSingleLine(true);
-            desc.setEllipsize(TextUtils.TruncateAt.END);
             TextView kode = new TextView(parent.getContext());
             kode.setTextColor(inkSoft);
             kode.setTextSize(12.5f);
             kode.setTypeface(Typeface.MONOSPACE);
-            kode.setSingleLine(true);
-            kode.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            kode.setMaxLines(2);
+            kode.setEllipsize(TextUtils.TruncateAt.END);
+            kode.setPadding(0, dp(2), 0, 0);
             texts.addView(kode);
+            TextView desc = new TextView(parent.getContext());
+            desc.setTextColor(inkSoft);
+            desc.setTextSize(12);
+            desc.setMaxLines(2);
+            desc.setEllipsize(TextUtils.TruncateAt.END);
+            desc.setLineSpacing(0, 1.1f);
+            desc.setPadding(0, dp(3), 0, 0);
             texts.addView(desc);
+            // Info aset (collision: komposisi + layer + kegunaan) membungkus
+            // beberapa baris di kolom teks, bukan menekan nama dari kanan.
+            TextView infoLine = new TextView(parent.getContext());
+            infoLine.setTextColor(inkSoft);
+            infoLine.setTextSize(12);
+            infoLine.setMaxLines(4);
+            infoLine.setEllipsize(TextUtils.TruncateAt.END);
+            infoLine.setLineSpacing(0, 1.1f);
+            infoLine.setPadding(0, dp(3), 0, 0);
+            texts.addView(infoLine);
             row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
 
             TextView meta = new TextView(parent.getContext());
-            meta.setTextColor(inkSoft);
-            meta.setTextSize(11.5f);
-            meta.setGravity(Gravity.END);
-            meta.setPadding(dp(8), 0, dp(2), 0);
-            row.addView(meta);
+            meta.setTextColor(ink);
+            meta.setTextSize(11);
+            meta.setTypeface(Typeface.DEFAULT_BOLD);
+            meta.setGravity(Gravity.CENTER);
+            meta.setSingleLine(true);
+            meta.setEllipsize(TextUtils.TruncateAt.END);
+            meta.setMaxWidth(dp(86));
+            meta.setBackground(glass(0x33FFFFFF, 999));
+            meta.setPadding(dp(8), dp(4), dp(8), dp(4));
+            LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(-2, -2);
+            metaLp.leftMargin = dp(8);
+            metaLp.topMargin = dp(2);
+            row.addView(meta, metaLp);
 
             ImageButton copyBtn = new ImageButton(parent.getContext());
             copyBtn.setImageResource(android.R.drawable.ic_menu_share);
@@ -763,7 +875,7 @@ public class MainActivity extends Activity {
             dlp.leftMargin = dp(16);
             wrap.addView(divider, dlp);
             wrap.setLayoutParams(new RecyclerView.LayoutParams(-1, -2));
-            return new Holder(wrap, nama, kode, meta, desc, copyBtn, thumb);
+            return new Holder(wrap, nama, kode, meta, desc, infoLine, copyBtn, thumb);
         }
 
         @Override
@@ -771,15 +883,16 @@ public class MainActivity extends Activity {
             Row r = rows.get(pos);
             h.nama.setText(r.nama.isEmpty() ? "(tanpa nama)" : r.nama);
             h.kode.setText(r.kodename);
-            h.desc.setText(RustCore.describe(r.jenis, r.nama) + " · " + RustCore.editHint(r.jenis));
-            String metaInfo = r.jenis.equals("Collision") && r.info.contains(" • Pakai:")
-                    ? r.info.substring(0, r.info.indexOf(" • Pakai:")) : r.info;
-            h.meta.setText(metaInfo.isEmpty() ? r.jenis : r.jenis + "\n" + metaInfo);
+            h.desc.setText(RustCore.describe(r.jenis, r.nama));
+            h.meta.setText(r.jenis);
+            String ringkas = ringkasInfo(r);
+            h.infoLine.setText(ringkas);
+            h.infoLine.setVisibility(ringkas.isEmpty() ? View.GONE : View.VISIBLE);
             h.thumb.setImageBitmap(preview(r));
             h.thumb.setVisibility(View.VISIBLE);
             h.thumb.setContentDescription("Preview " + r.nama);
             h.thumb.setOnClickListener(v -> showDetail(r));
-            h.itemView.setOnClickListener(v -> copy("Kodename", r.kodename));
+            h.itemView.setOnClickListener(v -> showDetail(r));
             h.itemView.setOnLongClickListener(v -> { copy("Nama aset", r.nama); return true; });
             h.copyBtn.setOnClickListener(v -> copy("Kodename", r.kodename));
         }
