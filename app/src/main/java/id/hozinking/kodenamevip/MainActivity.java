@@ -101,7 +101,7 @@ public class MainActivity extends Activity {
         paint.setTextSize(22);
         String label = r.jenis.startsWith("Mesh") ? "3D" : r.jenis.startsWith("Tekstur") || r.jenis.startsWith("Texture") || r.jenis.startsWith("Sprite") ? "IMG"
                 : r.jenis.startsWith("Audio") ? "AUD" : r.jenis.startsWith("Material") ? "MAT"
-                : r.jenis.startsWith("GameObject") ? "OBJ" : r.jenis.length() > 3 ? r.jenis.substring(0, 3).toUpperCase(Locale.US) : r.jenis.toUpperCase(Locale.US);
+                : r.jenis.startsWith("Collision") ? "COL" : r.jenis.startsWith("GameObject") ? "OBJ" : r.jenis.length() > 3 ? r.jenis.substring(0, 3).toUpperCase(Locale.US) : r.jenis.toUpperCase(Locale.US);
         c.drawText(label, 48, 56, paint);
         previewCache.put(r.jenis, bm);
         return bm;
@@ -143,7 +143,7 @@ public class MainActivity extends Activity {
 
     /** SQLite kecil: satu tabel, indeks (game, nama) dan (game, kodename). */
     static final class AsetDb extends SQLiteOpenHelper {
-        AsetDb(Context c) { super(c, "daftar-aset.db", null, 2); }
+        AsetDb(Context c) { super(c, "daftar-aset.db", null, 3); }
         @Override public void onCreate(SQLiteDatabase d) {
             d.execSQL("CREATE TABLE aset(game TEXT, jenis TEXT, nama TEXT, kodename TEXT, info TEXT)");
             d.execSQL("CREATE INDEX idx_aset_nama ON aset(game, nama)");
@@ -209,9 +209,9 @@ public class MainActivity extends Activity {
         args.add(GAMES[game]);
         if (jenis != null) { w.append(" AND jenis=?"); args.add(jenis); }
         if (!query.isEmpty()) {
-            w.append(" AND (nama LIKE ? OR kodename LIKE ? OR jenis LIKE ?)");
+            w.append(" AND (nama LIKE ? OR kodename LIKE ? OR jenis LIKE ? OR info LIKE ?)");
             String like = "%" + query + "%";
-            args.add(like); args.add(like); args.add(like);
+            args.add(like); args.add(like); args.add(like); args.add(like);
         }
         return w.toString();
     }
@@ -772,7 +772,9 @@ public class MainActivity extends Activity {
             h.nama.setText(r.nama.isEmpty() ? "(tanpa nama)" : r.nama);
             h.kode.setText(r.kodename);
             h.desc.setText(RustCore.describe(r.jenis, r.nama) + " · " + RustCore.editHint(r.jenis));
-            h.meta.setText(r.info.isEmpty() ? r.jenis : r.jenis + "\n" + r.info);
+            String metaInfo = r.jenis.equals("Collision") && r.info.contains(" • Pakai:")
+                    ? r.info.substring(0, r.info.indexOf(" • Pakai:")) : r.info;
+            h.meta.setText(metaInfo.isEmpty() ? r.jenis : r.jenis + "\n" + metaInfo);
             h.thumb.setImageBitmap(preview(r));
             h.thumb.setVisibility(View.VISIBLE);
             h.thumb.setContentDescription("Preview " + r.nama);
