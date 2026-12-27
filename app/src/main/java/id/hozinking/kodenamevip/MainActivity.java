@@ -10,6 +10,8 @@ import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -20,6 +22,7 @@ import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
@@ -29,7 +32,6 @@ import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import android.app.Activity;
 import androidx.recyclerview.widget.LinearLayoutManager;
@@ -40,6 +42,7 @@ import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.Executors;
@@ -63,7 +66,8 @@ public class MainActivity extends Activity {
     private static final String[] GAME_LABELS = {"FF22LAN", "BUSSID"};
 
     private Bitmap atlas;
-    private Bitmap thumbnail(String kodename) {
+    private final HashMap<String, Bitmap> previewCache = new HashMap<>();
+    private Bitmap atlasThumb(String kodename) {
         int idx = RustCore.previewIndex(kodename);
         if (idx < 0) return null;
         try {
@@ -72,6 +76,36 @@ public class MainActivity extends Activity {
             return Bitmap.createBitmap(atlas, (idx % 5) * 96, (idx / 5) * 96, 96, 96);
         } catch (Exception e) { return null; }
     }
+    private boolean hasRealPreview(Row r) {
+        return RustCore.previewIndex(r.kodename) >= 0 || RustCore.previewIndex(r.nama) >= 0;
+    }
+    /** Preview langsung: gambar asli dari atlas bila ada; selain itu penanda
+     *  jenis berwarna deterministik dari kodename (bukan gambar aset palsu). */
+    private Bitmap preview(Row r) {
+        Bitmap real = atlasThumb(r.kodename);
+        if (real == null) real = atlasThumb(r.nama);
+        if (real != null) return real;
+        Bitmap cached = previewCache.get(r.jenis);
+        if (cached != null) return cached;
+        Bitmap bm = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bm);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        int h = Math.abs(r.jenis.hashCode());
+        paint.setColor(0xFF2A2350 + (h % 5) * 0x00080410);
+        c.drawRect(0, 0, 96, 96, paint);
+        paint.setColor(0x55FFFFFF);
+        for (int i = 0; i < 4; i++) c.drawCircle(18 + (h >> i * 3) % 60, 16 + (h >> i * 2) % 64, 10 + i * 4, paint);
+        paint.setColor(Color.WHITE);
+        paint.setTextAlign(Paint.Align.CENTER);
+        paint.setTypeface(Typeface.DEFAULT_BOLD);
+        paint.setTextSize(22);
+        String label = r.jenis.startsWith("Mesh") ? "3D" : r.jenis.startsWith("Tekstur") || r.jenis.startsWith("Texture") || r.jenis.startsWith("Sprite") ? "IMG"
+                : r.jenis.startsWith("Audio") ? "AUD" : r.jenis.startsWith("Material") ? "MAT"
+                : r.jenis.startsWith("GameObject") ? "OBJ" : r.jenis.length() > 3 ? r.jenis.substring(0, 3).toUpperCase(Locale.US) : r.jenis.toUpperCase(Locale.US);
+        c.drawText(label, 48, 56, paint);
+        previewCache.put(r.jenis, bm);
+        return bm;
+    }
     private AsetDb db;
     private final Handler main = new Handler(Looper.getMainLooper());
     private int game = 0;
@@ -79,6 +113,21 @@ public class MainActivity extends Activity {
     private String query = "";
     private boolean loading = false;
     private boolean endReached = false;
+    private int totalRows = 0;
+    private int rowsBase = 0;
+    private FrameLayout rootFrame;
+    private TextView toastView;
+    private Runnable toastHide;
+    private FrameLayout detailOverlay;
+    private ImageView detailThumb;
+    private TextView detailNama, detailKode, detailDesc, detailNote;
+    private Row detailRow;
+    private RecyclerView rv;
+    private LinearLayoutManager lm;
+    private FrameLayout scrollTrack;
+    private View scrollThumb;
+    private TextView scrollBubble;
+    private boolean scrollDragging = false;
 
     private TextView info;
     private TextView empty;
@@ -169,6 +218,7 @@ public class MainActivity extends Activity {
 
     private void reload() {
         endReached = false;
+        rowsBase = 0;
         adapter.rows.clear();
         adapter.notifyDataSetChanged();
         loadPage(true);
@@ -177,7 +227,7 @@ public class MainActivity extends Activity {
     private void loadPage(boolean first) {
         if (loading || endReached) return;
         loading = true;
-        final int offset = adapter.rows.size();
+        final int offset = rowsBase + adapter.rows.size();
         final String q = query, j = jenis;
         final int g = game;
         Executors.newSingleThreadExecutor().execute(() -> {
@@ -212,7 +262,9 @@ public class MainActivity extends Activity {
                 adapter.rows.addAll(page);
                 adapter.notifyItemRangeInserted(start, page.size());
                 endReached = page.size() < PAGE;
-                info.setText(String.format(Locale.US, "%s · %,d aset%s · ketuk baris = salin kodename",
+                totalRows = totalF;
+                updateScrollbar();
+                info.setText(String.format(Locale.US, "%s · %,d aset%s · ketuk baris = salin · ketuk gambar = preview · seret scrollbar = geser cepat",
                         GAME_LABELS[game], totalF,
                         jenis != null ? " · " + jenis : ""));
                 empty.setVisibility(totalF == 0 ? View.VISIBLE : View.GONE);
@@ -223,6 +275,23 @@ public class MainActivity extends Activity {
                 }
             });
         });
+    }
+
+    /** Lompat cepat dari scrollbar: muat halaman di posisi tujuan langsung. */
+    private void jumpTo(int position) {
+        if (totalRows <= 0) return;
+        if (loading) { main.postDelayed(() -> jumpTo(position), 150); return; }
+        int target = Math.max(0, Math.min(position, totalRows - 1));
+        if (target >= rowsBase && target < rowsBase + adapter.rows.size()) {
+            lm.scrollToPositionWithOffset(target - rowsBase, 0);
+            updateScrollbar();
+            return;
+        }
+        rowsBase = (target / PAGE) * PAGE;
+        endReached = false;
+        adapter.rows.clear();
+        adapter.notifyDataSetChanged();
+        loadPage(true);
     }
 
     private List<String> jenisList() {
@@ -292,6 +361,9 @@ public class MainActivity extends Activity {
         tp.leftMargin = dp(6);
         head.addView(titles, tp);
         root.addView(head);
+        root.setFocusable(true);
+        root.setFocusableInTouchMode(true);
+        root.requestFocus();
 
         // Tab segmen kaca: FF22LAN | BUSSID, dengan jumlah aset nyata.
         LinearLayout seg = new LinearLayout(this);
@@ -373,8 +445,8 @@ public class MainActivity extends Activity {
         // Daftar: satu wadah kaca, baris datar berpemisah.
         FrameLayout listBox = new FrameLayout(this);
         listBox.setBackground(glass(0x2EFFFFFF, 20));
-        RecyclerView rv = new RecyclerView(this);
-        LinearLayoutManager lm = new LinearLayoutManager(this);
+        rv = new RecyclerView(this);
+        lm = new LinearLayoutManager(this);
         rv.setLayoutManager(lm);
         rv.setHasFixedSize(true);
         adapter = new AsetAdapter();
@@ -384,6 +456,7 @@ public class MainActivity extends Activity {
                 if (dy > 0 && lm.findLastVisibleItemPosition() >= adapter.rows.size() - 12) {
                     loadPage(false);
                 }
+                if (!scrollDragging) updateScrollbar();
             }
         });
         listBox.addView(rv, new FrameLayout.LayoutParams(-1, -1));
@@ -394,8 +467,70 @@ public class MainActivity extends Activity {
         empty.setPadding(dp(24), dp(24), dp(24), dp(24));
         empty.setVisibility(View.GONE);
         listBox.addView(empty, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+        // Scrollbar jelas di kanan: bisa diseret untuk geser cepat.
+        scrollTrack = new FrameLayout(this);
+        View trackLine = new View(this);
+        trackLine.setBackground(glass(0x40FFFFFF, 999));
+        FrameLayout.LayoutParams lineLp = new FrameLayout.LayoutParams(dp(4), -1, Gravity.CENTER_HORIZONTAL);
+        lineLp.topMargin = dp(8); lineLp.bottomMargin = dp(8);
+        scrollTrack.addView(trackLine, lineLp);
+        scrollThumb = new View(this);
+        scrollThumb.setBackground(glass(accent, 999));
+        scrollTrack.addView(scrollThumb, new FrameLayout.LayoutParams(dp(10), dp(56), Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        scrollTrack.setContentDescription("Scrollbar, seret untuk geser cepat");
+        scrollTrack.setOnTouchListener((v, e) -> {
+            if (totalRows <= 1 || v.getHeight() <= 0) return false;
+            float ratio = Math.max(0f, Math.min(1f, e.getY() / v.getHeight()));
+            int target = Math.round(ratio * (totalRows - 1));
+            if (e.getAction() == MotionEvent.ACTION_DOWN || e.getAction() == MotionEvent.ACTION_MOVE) {
+                scrollDragging = true;
+                moveScrollThumb(ratio);
+                scrollBubble.setText(String.format(Locale.US, "%,d / %,d", target + 1, totalRows));
+                scrollBubble.setVisibility(View.VISIBLE);
+                FrameLayout.LayoutParams blp = (FrameLayout.LayoutParams) scrollBubble.getLayoutParams();
+                blp.topMargin = Math.max(dp(4), Math.min(listBox.getHeight() - dp(44), Math.round(e.getY()) - dp(18)));
+                scrollBubble.setLayoutParams(blp);
+                return true;
+            }
+            if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) {
+                scrollDragging = false;
+                scrollBubble.setVisibility(View.GONE);
+                jumpTo(target);
+                return true;
+            }
+            return false;
+        });
+        FrameLayout.LayoutParams trackLp = new FrameLayout.LayoutParams(dp(32), -1, Gravity.END);
+        trackLp.topMargin = dp(4); trackLp.bottomMargin = dp(4);
+        listBox.addView(scrollTrack, trackLp);
+        scrollBubble = new TextView(this);
+        scrollBubble.setTextColor(Color.WHITE);
+        scrollBubble.setTextSize(13);
+        scrollBubble.setTypeface(Typeface.DEFAULT_BOLD);
+        scrollBubble.setBackground(glass(accent, 12));
+        scrollBubble.setPadding(dp(12), dp(8), dp(12), dp(8));
+        scrollBubble.setVisibility(View.GONE);
+        FrameLayout.LayoutParams bubbleLp = new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.TOP);
+        bubbleLp.rightMargin = dp(40);
+        listBox.addView(scrollBubble, bubbleLp);
+        listBox.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> updateScrollbar());
         root.addView(listBox, new LinearLayout.LayoutParams(-1, 0, 1));
-        return root;
+
+        // Toast sendiri: satu-satunya, teks diganti, tidak pernah menumpuk.
+        rootFrame = new FrameLayout(this);
+        rootFrame.addView(root, new FrameLayout.LayoutParams(-1, -1));
+        buildDetailOverlay();
+        toastView = new TextView(this);
+        toastView.setTextColor(Color.WHITE);
+        toastView.setTextSize(13.5f);
+        toastView.setGravity(Gravity.CENTER);
+        toastView.setBackground(glass(0xE61E1B4B, 14));
+        toastView.setPadding(dp(16), dp(11), dp(16), dp(11));
+        toastView.setVisibility(View.GONE);
+        FrameLayout.LayoutParams toastLp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        toastLp.bottomMargin = dp(28); toastLp.leftMargin = dp(24); toastLp.rightMargin = dp(24);
+        rootFrame.addView(toastView, toastLp);
+        return rootFrame;
     }
 
     private void refreshTabs() {
@@ -439,7 +574,119 @@ public class MainActivity extends Activity {
     private void copy(String label, String value) {
         ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
         if (cm != null) cm.setPrimaryClip(ClipData.newPlainText(label, value));
-        Toast.makeText(this, label + " disalin: " + value, Toast.LENGTH_SHORT).show();
+        showToast(label + " disalin: " + value);
+    }
+
+    /** Satu toast sendiri: panggilan berikutnya mengganti teks dan
+     *  mengulang timer, jadi tidak ada antrean toast menumpuk. */
+    private void showToast(String text) {
+        if (toastHide != null) main.removeCallbacks(toastHide);
+        toastView.setText(text);
+        toastView.setVisibility(View.VISIBLE);
+        toastView.setAlpha(1f);
+        toastHide = () -> toastView.animate().alpha(0f).setDuration(180)
+                .withEndAction(() -> toastView.setVisibility(View.GONE)).start();
+        main.postDelayed(toastHide, 1600);
+    }
+
+    private void moveScrollThumb(float ratio) {
+        if (scrollTrack == null || scrollTrack.getHeight() <= 0) return;
+        int thumbH = Math.max(dp(48), Math.min(dp(120),
+                Math.round(scrollTrack.getHeight() * Math.min(1f, (float) PAGE / Math.max(1, totalRows)))));
+        int travel = Math.max(0, scrollTrack.getHeight() - thumbH - dp(8));
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) scrollThumb.getLayoutParams();
+        lp.height = thumbH;
+        lp.topMargin = dp(4) + Math.round(ratio * travel);
+        scrollThumb.setLayoutParams(lp);
+    }
+
+    private void updateScrollbar() {
+        if (scrollTrack == null) return;
+        scrollTrack.setVisibility(totalRows > PAGE ? View.VISIBLE : View.GONE);
+        if (totalRows <= 1 || lm == null) return;
+        int first = rowsBase + Math.max(0, lm.findFirstVisibleItemPosition());
+        moveScrollThumb((float) first / Math.max(1, totalRows - 1));
+    }
+
+    private TextView detailButton(String text, boolean primary, View.OnClickListener click) {
+        TextView b = new TextView(this);
+        b.setText(text);
+        b.setGravity(Gravity.CENTER);
+        b.setTextSize(14);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setTextColor(primary ? Color.WHITE : ink);
+        b.setBackground(glass(primary ? accent : 0x33FFFFFF, 12));
+        b.setPadding(dp(14), dp(12), dp(14), dp(12));
+        b.setOnClickListener(click);
+        return b;
+    }
+
+    private void buildDetailOverlay() {
+        detailOverlay = new FrameLayout(this);
+        detailOverlay.setBackgroundColor(0xB3000000);
+        detailOverlay.setVisibility(View.GONE);
+        detailOverlay.setOnClickListener(v -> detailOverlay.setVisibility(View.GONE));
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(glass(0xF21E1B4B, 20));
+        card.setPadding(dp(20), dp(20), dp(20), dp(20));
+        card.setOnClickListener(v -> { });
+        detailThumb = new ImageView(this);
+        detailThumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        detailThumb.setBackground(glass(0x33FFFFFF, 14));
+        card.addView(detailThumb, new LinearLayout.LayoutParams(-1, dp(220)));
+        detailNote = new TextView(this);
+        detailNote.setTextColor(inkSoft); detailNote.setTextSize(12);
+        detailNote.setPadding(0, dp(8), 0, 0);
+        card.addView(detailNote);
+        detailNama = new TextView(this);
+        detailNama.setTextColor(ink); detailNama.setTextSize(19);
+        detailNama.setTypeface(Typeface.DEFAULT_BOLD);
+        detailNama.setPadding(0, dp(10), 0, 0);
+        card.addView(detailNama);
+        detailKode = new TextView(this);
+        detailKode.setTextColor(inkSoft); detailKode.setTextSize(13);
+        detailKode.setTypeface(Typeface.MONOSPACE);
+        card.addView(detailKode);
+        detailDesc = new TextView(this);
+        detailDesc.setTextColor(inkSoft); detailDesc.setTextSize(13.5f);
+        detailDesc.setPadding(0, dp(8), 0, dp(16));
+        card.addView(detailDesc);
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.addView(detailButton("Salin kodename", true, v -> { if (detailRow != null) copy("Kodename", detailRow.kodename); }),
+                new LinearLayout.LayoutParams(0, -2, 1));
+        TextView copyName = detailButton("Salin nama", false, v -> { if (detailRow != null) copy("Nama aset", detailRow.nama); });
+        LinearLayout.LayoutParams cnLp = new LinearLayout.LayoutParams(0, -2, 1);
+        cnLp.leftMargin = dp(10);
+        buttons.addView(copyName, cnLp);
+        card.addView(buttons);
+        TextView close = detailButton("Tutup", false, v -> detailOverlay.setVisibility(View.GONE));
+        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(-1, -2);
+        closeLp.topMargin = dp(10);
+        card.addView(close, closeLp);
+        FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
+        cardLp.leftMargin = dp(20); cardLp.rightMargin = dp(20);
+        detailOverlay.addView(card, cardLp);
+        rootFrame.addView(detailOverlay, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void showDetail(Row r) {
+        detailRow = r;
+        detailThumb.setImageBitmap(preview(r));
+        detailNote.setText(hasRealPreview(r) ? "Preview gambar asli aset ini"
+                : "Preview penanda jenis — gambar asli aset ini belum ada di paket");
+        detailNama.setText(r.nama.isEmpty() ? "(tanpa nama)" : r.nama);
+        detailKode.setText(r.kodename);
+        detailDesc.setText(r.jenis + (r.info.isEmpty() ? "" : " · " + r.info) + "\n"
+                + RustCore.describe(r.jenis, r.nama) + "\n" + RustCore.editHint(r.jenis));
+        detailOverlay.setVisibility(View.VISIBLE);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (detailOverlay != null && detailOverlay.getVisibility() == View.VISIBLE) {
+            detailOverlay.setVisibility(View.GONE);
+        } else super.onBackPressed();
     }
 
     private final class AsetAdapter extends RecyclerView.Adapter<AsetAdapter.Holder> {
@@ -526,10 +773,10 @@ public class MainActivity extends Activity {
             h.kode.setText(r.kodename);
             h.desc.setText(RustCore.describe(r.jenis, r.nama) + " · " + RustCore.editHint(r.jenis));
             h.meta.setText(r.info.isEmpty() ? r.jenis : r.jenis + "\n" + r.info);
-            Bitmap bm = thumbnail(r.kodename);
-            if (bm == null) bm = thumbnail(r.nama);
-            h.thumb.setImageBitmap(bm);
-            h.thumb.setVisibility(bm == null ? View.GONE : View.VISIBLE);
+            h.thumb.setImageBitmap(preview(r));
+            h.thumb.setVisibility(View.VISIBLE);
+            h.thumb.setContentDescription("Preview " + r.nama);
+            h.thumb.setOnClickListener(v -> showDetail(r));
             h.itemView.setOnClickListener(v -> copy("Kodename", r.kodename));
             h.itemView.setOnLongClickListener(v -> { copy("Nama aset", r.nama); return true; });
             h.copyBtn.setOnClickListener(v -> copy("Kodename", r.kodename));
