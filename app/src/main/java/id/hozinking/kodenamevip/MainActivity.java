@@ -209,7 +209,7 @@ public class MainActivity extends Activity {
 
     /** SQLite kecil: satu tabel, indeks (game, nama) dan (game, kodename). */
     static final class AsetDb extends SQLiteOpenHelper {
-        AsetDb(Context c) { super(c, "daftar-aset.db", null, 5); }
+        AsetDb(Context c) { super(c, "daftar-aset.db", null, 6); }
         @Override public void onCreate(SQLiteDatabase d) {
             d.execSQL("CREATE TABLE aset(game TEXT, jenis TEXT, nama TEXT, kodename TEXT, info TEXT, cari TEXT, pratinjau INTEGER, label TEXT, penjelasan TEXT)");
             d.execSQL("CREATE INDEX idx_aset_nama ON aset(game, nama)");
@@ -272,7 +272,8 @@ public class MainActivity extends Activity {
                         v.put("cari", RustCore.normalizeQuery(p[1].trim())
                                 + " \u0001 " + RustCore.normalizeQuery(p[2].trim())
                                 + " \u0001 " + RustCore.normalizeQuery(p[0].trim())
-                                + " \u0001 " + RustCore.normalizeQuery(p.length > 3 ? p[3].trim() : ""));
+                                + " \u0001 " + RustCore.normalizeQuery(p.length > 3 ? p[3].trim() : "")
+                                + " \u0001 " + RustCore.normalizeQuery(p.length > 6 ? p[6].trim() : ""));
                         d.insert("aset", null, v);
                     }
                 }
@@ -880,7 +881,50 @@ public class MainActivity extends Activity {
         return b.toString();
     }
 
+    private boolean cocok(Row r, String... kata) {
+        String t = (r.nama + " " + r.info + " " + r.penjelasan).toLowerCase(java.util.Locale.ROOT);
+        for (String k : kata) if (t.contains(k)) return true;
+        return false;
+    }
+
+    /** Kalimat logika khusus baris ini dari pemetaan aset, bukan per jenis saja. */
+    private String logikaKhusus(Row r) {
+        if (r.jenis.equals("Collision")) {
+            if (cocok(r, "capsulehumansnipercollider"))
+                return "Kapsul deteksi sniper di badan pemain: trigger r=0,3 h=1,0 layer Layer_Capsule_Human, "
+                        + "tanpa Rigidbody. Bukan dinding dan tidak menghalangi gerak; pasangan solidnya CapsuleHuman. ";
+            if (cocok(r, "capsulehuman"))
+                return "Kapsul fisik badan pemain: solid r=0,3 h=1,0 layer Layer_Capsule_Human dengan Rigidbody; "
+                        + "varian deteksi sniper-nya berkas terpisah. ";
+            if (cocok(r, "trigger murni", "semua trigger", "zona deteksi", "trigger×"))
+                return "Collider baris ini trigger: zona deteksi yang memicu logika saat pemain/benda masuk, "
+                        + "bukan dinding yang menghalangi gerak atau menghentikan peluru. ";
+            if (cocok(r, "layer ui", "kotak sentuh", "tombol"))
+                return "Kotak sentuh UI: menentukan area ketuk tombol/panel di layar, bukan tabrakan gameplay. ";
+            if (cocok(r, "wheelcollider", "roda kendaraan"))
+                return "Collider kendaraan: roda/bodi menentukan kendaraan menapak, menabrak, dan berbelok. ";
+            if (cocok(r, "icewall", "gloo"))
+                return "Collision gloo wall: dinding pelindung yang muncul saat item dipakai; pola skin bunker Box\u00d74. ";
+        }
+        if (cocok(r, "backwp")) return "Varian BackWP: senjata melee yang terlihat di punggung; file terpisah per senjata dan skin, edit satu tidak menular ke skin lain. ";
+        if (cocok(r, "waitingisland", "waiting island")) return "Bagian Waiting Island (pulau tunggu, scene level4 basis OB32): tampil sebelum pertandingan mulai. ";
+        if (cocok(r, "networkaipartynpc")) return "NPC pesta sosial: zona trigger interaksi/dialog dan kamera foto, bukan musuh atau dinding. ";
+        if (cocok(r, "default polos", "skin default", "tanpa skin")) return "Aset default bawaan: dipakai saat tidak ada skin terpilih; skin mengganti file ini sebagian/seluruhnya. ";
+        if (cocok(r, "1p_")) return "Varian orang pertama (1P): yang dilihat pemain sendiri saat memegang senjata/item. ";
+        if (cocok(r, "3p_")) return "Varian orang ketiga (3P): yang terlihat di tangan karakter dari luar. ";
+        if (cocok(r, "pickup_")) return "Varian PickUp: tampilan item saat tergeletak di tanah untuk diambil. ";
+        if (cocok(r, "peta normal", "normal map")) return "Peta normal: memberi relief permukaan tanpa menambah bentuk 3D. ";
+        if (cocok(r, "peta kilap", "specular")) return "Peta specular/kilap: mengatur pantulan cahaya permukaan material. ";
+        return "";
+    }
+
     private String logikaGame(Row r) {
+        String khusus = logikaKhusus(r);
+        if (!khusus.isEmpty()) return khusus + logikaUmum(r);
+        return logikaUmum(r);
+    }
+
+    private String logikaUmum(Row r) {
         switch (r.jenis) {
             case "Tekstur": case "Texture2D": case "Sprite": case "Cubemap": case "Font":
                 return "Gambar ini ditempel game ke permukaan model/UI lewat material atau sprite. "
@@ -943,7 +987,10 @@ public class MainActivity extends Activity {
                 return "Bentuk model terlihat berubah; tekstur lama tetap ditempel mengikuti UV lama, "
                         + "collision lama tetap berlaku sehingga bentuk terlihat dan tabrakan bisa tidak sama.";
             case "Collision":
-                return "PERCOBAAN: area tabrakan/trigger prefab berubah (lebih besar = lebih menghalangi, "
+                if (cocok(r, "trigger murni", "semua trigger", "zona deteksi", "capsulehumansnipercollider"))
+                    return "PERCOBAAN: zona deteksi berubah (lebih besar = lebih mudah terpicu/terdeteksi, "
+                            + "lebih kecil = lebih sulit). Trigger tetap bukan dinding. Hanya terbukti di perangkatmu; cadangan dulu.";
+                return "PERCOBAAN: area tabrakan prefab berubah (lebih besar = lebih menghalangi, "
                         + "lebih kecil = bisa ditembus). Hanya terbukti di perangkatmu; cadangan dulu.";
             case "Audio": case "AudioClip":
                 return "Bunyi kejadian itu berganti bunyi baru; kejadian dan timing pemicunya tidak berubah.";

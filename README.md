@@ -49,3 +49,18 @@ Detail rapi: semua teks bisa dipilih/disalin, popup hanya tutup
 lewat tombol Tutup/back, info lengkap (isi, penjelasan khusus aset
 itu, logika game, cara edit, hasil edit). Penjelasan tiap aset
 khusus (nama, kodename, data terukur), tidak sama semua.
+
+v1.0.6: info dan penjelasan SEMUA 19.783 baris (FF22LAN 9.526 +
+BUSSID 10.257) ditulis ulang sesuai pemetaan aset, bukan template
+mirip. Collision FF22LAN dari data collider asli: solid vs trigger
+per collider (trigger = zona deteksi, bukan dinding), layer resmi,
+ukuran/radius, Rigidbody, fungsi khusus (UI sentuh, gloo, kendaraan,
+billboard Waiting Island, NPC pesta, CapsuleHuman solid vs
+CapsuleHumanSniperCollider trigger deteksi sniper). Non-Collision
+FF22LAN: jalur/kategori Assets, peran 1P/3P/ST/PickUp/BackWP, kanal
+tekstur D/N/S, status default polos vs skin, relasi file saudara.
+BUSSID: per objek dari dump (komponen, nilai terukur, bundle/sumber).
+Tiap baris memuat cara pakai/edit dan hasil edit menurut logika game,
+berlabel PERCOBAAN sampai terbukti di perangkat. Database versi 6
+agar info baru terimpor saat upgrade; penjelasan ikut terindeks
+pencarian.
