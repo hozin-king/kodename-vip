@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- cincin kaca -->
+    <path android:pathData="M54,27a27,27 0 1,0 0.01,0"
+        android:strokeColor="#40FFFFFF" android:strokeWidth="1.2"
+        android:fillColor="#00000000"/>
+    <!-- kurung kode -->
+    <path android:pathData="M37,43 L29,55 L37,67"
+        android:strokeColor="#A78BFA" android:strokeWidth="3.6"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:fillColor="#00000000"/>
+    <path android:pathData="M71,43 L79,55 L71,67"
+        android:strokeColor="#A78BFA" android:strokeWidth="3.6"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:fillColor="#00000000"/>
+    <!-- huruf K -->
+    <path android:pathData="M43,39h6v11.5L60.5,39h7.5L54.5,53.5 69,73h-8L49,59v14h-6z"
+        android:fillColor="#F1F4FB"/>
+    <!-- mahkota emas VIP -->
+    <path android:pathData="M41,36 L39.5,26.5 L47,32 L54,24 L61,32 L68.5,26.5 L67,36z"
+        android:fillColor="#F5C542"/>
+    <path android:pathData="M41,36.8h26a1.6,1.6 0 0,1 1.6,1.6v0.4a1.6,1.6 0 0,1 -1.6,1.6h-26a1.6,1.6 0 0,1 -1.6,-1.6v-0.4a1.6,1.6 0 0,1 1.6,-1.6z"
+        android:fillColor="#D9A420"/>
+    <path android:pathData="M39.5,24.2a2.2,2.2 0 1,0 0.01,0" android:fillColor="#F5C542"/>
+    <path android:pathData="M54,21.7a2.2,2.2 0 1,0 0.01,0" android:fillColor="#F5C542"/>
+    <path android:pathData="M68.5,24.2a2.2,2.2 0 1,0 0.01,0" android:fillColor="#F5C542"/>
+</vector>
