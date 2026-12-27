@@ -51,6 +51,17 @@ pub fn describe(jenis: &str, nama: &str) -> String {
             else if has("house") || has("building") { "Objek bangunan di scene" }
             else { "Objek scene (prefab) permainan" }
         }
+        "Collision" => {
+            if has("capsulehuman") { "Collision badan pemain (kapsul kena peluru & tabrakan gerak)" }
+            else if has("icewall") || has("gloo") || has("fakebunker") { "Collision gloo wall (menghalangi gerak & peluru)" }
+            else if has("vehicle") || has("motobike") || has("tutu") || has("roadster") { "Collision kendaraan (badan & roda)" }
+            else if has("door") { "Collision pintu hancur" }
+            else if has("zone") { "Collision zona trigger (deteksi area, bukan dinding)" }
+            else if has("zeppelin") || has("airdrop") || has("plane") { "Collision pesawat/airdrop" }
+            else if has("avatar") { "Collision avatar lobby" }
+            else if has("house") || has("building") || has("wharf") || has("platform") { "Collision bangunan/objek map" }
+            else { "Collision prefab (kotak tabrakan; info pakai & latar di detail)" }
+        }
         "Material" => "Material: warna, kilap, dan pantulan permukaan",
         "PhysicMaterial" => "Material fisika: gesekan dan pantulan tabrakan",
         "MonoScript" => "Skrip logika permainan (kelas kode)",
@@ -78,6 +89,8 @@ pub fn edit_hint(jenis: &str) -> &'static str {
             "Jangan diedit dari aset: ini logika, ubah lewat server/kode",
         "AnimationClip" | "AnimatorController" | "Avatar" =>
             "Edit berisiko: struktur tulang/klip harus sama persis",
+        "Collision" =>
+            "Edit PERCOBAAN: ubah ukuran/posisi collider seukuran berkas, cadangan dulu; collision map utama ada di berkas level tanpa kodename",
         "PhysicMaterial" =>
             "Edit: angka gesekan/pantulan saja, kecil-kecil dulu",
         "Prefab Bus" =>
@@ -165,6 +178,9 @@ mod tests {
         assert_eq!(describe("Mesh 3D", "Town_House009_LOD0"), "Model 3D dengan tingkat detail (LOD)");
         assert!(edit_hint("Texture2D").contains("ukuran & format sama"));
         assert!(edit_hint("MonoScript").starts_with("Jangan diedit"));
+        assert!(describe("Collision", "CapsuleHuman").contains("badan pemain"));
+        assert!(describe("Collision", "IceWall_Bunker_A").contains("gloo"));
+        assert!(edit_hint("Collision").contains("PERCOBAAN"));
     }
     #[test]
     fn pratinjau_dan_query() {
