@@ -11,6 +11,8 @@ jobs:
       AWS_SECRET_ACCESS_KEY: ${{ secrets.U3_SECRET_ACCESS_KEY }}
       AWS_DEFAULT_REGION: auto
       AWS_EC2_METADATA_DISABLED: "true"
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
     steps:
       - uses: actions/checkout@v4
       - name: Ekstrak dan unggah 173 WebP ke catatan/pratinjau
@@ -18,15 +20,12 @@ jobs:
           set -euo pipefail
           rm -rf /tmp/u3 && mkdir -p /tmp/u3
           unzip -q kodename-vip-pratinjau-u3-final.zip -d /tmp/u3
-          echo "Struktur zip (20 pertama):"
-          (cd /tmp/u3 && find . -type f | sort | head -20)
-          SRC=/tmp/u3
-          PRAT=$(find /tmp/u3 -type d -name pratinjau | sort | head -1 || true)
-          if [ -n "$PRAT" ]; then SRC="$PRAT"; fi
+          SRC=/tmp/u3/pratinjau
           COUNT=$(find "$SRC" -type f -iname '*.webp' | wc -l)
-          echo "SRC=$SRC COUNT=$COUNT"
+          echo "COUNT=$COUNT"
           test "$COUNT" -eq 173
           aws configure set default.s3.addressing_style path
+          aws s3 ls s3://catatan --endpoint-url https://u3.altare.global || true
           aws s3 sync "$SRC" s3://catatan/pratinjau --endpoint-url https://u3.altare.global --exclude "*" --include "*.webp" --content-type image/webp --only-show-errors
           UP=$(aws s3 ls s3://catatan/pratinjau/ --recursive --endpoint-url https://u3.altare.global | grep -ci '\.webp$' || true)
           echo "Terunggah di bucket: $UP WebP"
