@@ -30,3 +30,7 @@ daftar bergerak mengikuti jari saat digeser, bukan menunggu dilepas.
 Baris collision terbaca: nama membungkus 2 baris, info komposisi +
 layer + kegunaan membungkus di bawahnya, jenis jadi chip pendek;
 bentuk dan latar lengkap tetap di detail.
+
+v1.0.4: pencarian menganggap garis bawah dan spasi setara, jadi
+"ff coin texture" menemukan ff_coin_texture dan sebaliknya;
+pemisah berulang juga dirapatkan.
