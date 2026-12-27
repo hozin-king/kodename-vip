@@ -31,6 +31,10 @@ public final class RustCore {
     }
     public static String normalizeQuery(String q) {
         if (NATIVE) { try { return normalizeQueryNative(q); } catch (Throwable ignored) { } }
-        return q.trim().toLowerCase();
+        // Cadangan Java harus sama persis dengan Rust: garis bawah dan
+        // spasi setara, pemisah berulang dirapatkan, % dan \ dibuang.
+        return q.toLowerCase(java.util.Locale.ROOT)
+                .replace("%", "").replace("\\", "")
+                .replaceAll("[_\\s]+", " ").trim();
     }
 }

@@ -152,9 +152,9 @@ public class MainActivity extends Activity {
 
     /** SQLite kecil: satu tabel, indeks (game, nama) dan (game, kodename). */
     static final class AsetDb extends SQLiteOpenHelper {
-        AsetDb(Context c) { super(c, "daftar-aset.db", null, 3); }
+        AsetDb(Context c) { super(c, "daftar-aset.db", null, 4); }
         @Override public void onCreate(SQLiteDatabase d) {
-            d.execSQL("CREATE TABLE aset(game TEXT, jenis TEXT, nama TEXT, kodename TEXT, info TEXT)");
+            d.execSQL("CREATE TABLE aset(game TEXT, jenis TEXT, nama TEXT, kodename TEXT, info TEXT, cari TEXT)");
             d.execSQL("CREATE INDEX idx_aset_nama ON aset(game, nama)");
             d.execSQL("CREATE INDEX idx_aset_kode ON aset(game, kodename)");
             d.execSQL("CREATE INDEX idx_aset_jenis ON aset(game, jenis)");
@@ -202,6 +202,14 @@ public class MainActivity extends Activity {
                         v.put("nama", p[1].trim());
                         v.put("kodename", p[2].trim());
                         v.put("info", p.length > 3 ? p[3].trim() : "");
+                        // Indeks pencarian ternormalisasi: garis bawah dan
+                        // spasi setara di kedua sisi, jadi "ff coin texture"
+                        // menemukan ff_coin_texture dan sebaliknya. Batas
+                        // \u0001 mencegah frasa cocok melintasi kolom.
+                        v.put("cari", RustCore.normalizeQuery(p[1].trim())
+                                + " \u0001 " + RustCore.normalizeQuery(p[2].trim())
+                                + " \u0001 " + RustCore.normalizeQuery(p[0].trim())
+                                + " \u0001 " + RustCore.normalizeQuery(p.length > 3 ? p[3].trim() : ""));
                         d.insert("aset", null, v);
                     }
                 }
@@ -218,9 +226,10 @@ public class MainActivity extends Activity {
         args.add(GAMES[game]);
         if (jenis != null) { w.append(" AND jenis=?"); args.add(jenis); }
         if (!query.isEmpty()) {
-            w.append(" AND (nama LIKE ? OR kodename LIKE ? OR jenis LIKE ? OR info LIKE ?)");
-            String like = "%" + query + "%";
-            args.add(like); args.add(like); args.add(like); args.add(like);
+            // query dan kolom cari sama-sama ternormalisasi (garis bawah
+            // = spasi), cukup satu LIKE pada indeks pencarian.
+            w.append(" AND cari LIKE ?");
+            args.add("%" + query + "%");
         }
         return w.toString();
     }
