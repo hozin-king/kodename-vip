@@ -1,8 +1,14 @@
 # Kodename VIP
 
-Katalog kodename aset multi game: FF22LAN (7.802 aset) dan BUSSID
-(10.257 objek). Cari codename hash atau nama aset, salin kodename,
-pratinjau gambar contoh, keterangan isi, dan panduan edit per jenis.
+Katalog kodename aset multi game: FF22LAN (9.526 aset, termasuk
+1.724 collision berkodename) dan BUSSID (10.257 objek). Cari codename
+hash atau nama aset, salin kodename, pratinjau gambar contoh,
+keterangan isi, dan panduan edit per jenis. Baris Collision FF22LAN
+memuat info penggunaan tiap collider (badan pemain, gloo, kendaraan,
+pintu, zona trigger, UI, dll) dan latarnya (prefab asal, bentuk
+collider, layer); ketuk gambar baris untuk detail lengkapnya.
+Collision map utama FF22LAN ada di berkas level tanpa kodename,
+jadi tidak masuk katalog.
 
 Inti logika (keterangan, panduan edit, indeks pratinjau, normalisasi
 pencarian) ditulis Rust di `rust/`, UI Android ringan RecyclerView +
