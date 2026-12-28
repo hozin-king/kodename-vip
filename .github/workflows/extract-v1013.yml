@@ -17,8 +17,6 @@ jobs:
         run: |
           set -euo pipefail
           ls -lh kodename-v1.0.13-full.zip daftar-hapus-v1.0.13.txt
-          echo "Isi zip (awal):"
-          unzip -l kodename-v1.0.13-full.zip | head -n 50
           rm -rf /tmp/tree && mkdir -p /tmp/tree
           unzip -q kodename-v1.0.13-full.zip -d /tmp/tree
           SRC=/tmp/tree
@@ -30,6 +28,11 @@ jobs:
           echo "Sumber tree: $SRC"
           if [ -d "$SRC/app/src/main/assets/pratinjau" ]; then echo "Zip masih memuat pratinjau"; exit 1; fi
           rsync -a --exclude '.git' "$SRC"/ ./
+          echo "Perubahan .github dari zip:"
+          git status --short -- .github || true
+          if [ -f .github/workflows/build-release.yml ]; then cp .github/workflows/build-release.yml build-release-v1013.txt; fi
+          git checkout HEAD -- .github/workflows/build-release.yml .github/workflows/extract-v1013.yml
+          git clean -fd .github/workflows
           count=0; missing=0
           while IFS= read -r p || [ -n "$p" ]; do
             p=$(printf '%s' "$p" | tr -d '\r')
@@ -39,7 +42,7 @@ jobs:
           done < daftar-hapus-v1.0.13.txt
           echo "Daftar hapus: $count path, $missing tidak ditemukan"
           rm -rf app/src/main/assets/pratinjau
-          rm -f kodename-v1.0.13-full.zip daftar-hapus-v1.0.13.txt .github/workflows/extract-v1013.yml
+          rm -f kodename-v1.0.13-full.zip daftar-hapus-v1.0.13.txt
           echo "Assets tersisa:"
           find app/src/main/assets -type f | sort
           total=$(find app/src/main/assets -type f | wc -l)
