@@ -44,8 +44,8 @@ jobs:
                   shutil.copy2(src, dst)
           print('ekstrak selesai')
           PY
-          grep -q "versionName '1.0.12'" app/build.gradle || grep -q 'versionName "1.0.12"' app/build.gradle
-          grep -E 'versionCode|versionName' app/build.gradle
+          grep -E 'versionCode|versionName' app/build.gradle || true
+          grep -Eq "versionName[^0-9]*1\\.0\\.12" app/build.gradle
           chmod +x gradlew || true
           rm -f kodename-v1.0.12-full.zip .github/workflows/ekstrak-v1012.yml
           git config user.name 'github-actions[bot]'
