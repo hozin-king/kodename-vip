@@ -1,0 +1,1 @@
+-keep class id.hozinking.kodenamevip.RustCore { native <methods>; }

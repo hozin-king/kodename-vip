@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Preview atlas diunduh saat dibutuhkan; tanpa izin lain. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <application android:label="Kodename VIP" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:theme="@android:style/Theme.Material.NoActionBar"
         android:allowBackup="true" android:supportsRtl="true">
         <activity android:name=".MainActivity" android:exported="true"

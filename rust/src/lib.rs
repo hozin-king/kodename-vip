@@ -7,6 +7,8 @@ pub fn describe(jenis: &str, nama: &str) -> String {
     let n = nama.to_lowercase();
     let has = |s: &str| n.contains(s);
     match jenis {
+        "Resource Audio" => "Berkas stream .resource: sampel audio FSB5 sebenarnya, pasangan AudioClip-nya hanya metadata",
+        "Resource Video" => "Berkas stream .resource: data video sebenarnya, pasangan VideoClip-nya hanya metadata",
         "Audio" | "AudioClip" => {
             if has("lobby") { "Musik latar lobby" }
             else if n.starts_with("bgm") || has("music") { "Musik latar permainan" }
@@ -78,9 +80,13 @@ pub fn edit_hint(jenis: &str) -> &'static str {
         "Tekstur" | "Texture2D" | "Sprite" | "Cubemap" =>
             "Edit: ganti gambar ukuran & format sama persis, jangan ubah dimensi",
         "Mesh 3D" | "Mesh" =>
-            "Edit: ekspor OBJ, ubah bentuk, impor lagi jumlah titik/segitiga sama",
+            "Edit: ekspor OBJ, ubah bentuk, impor lagi jumlah vertex dan muka segitiganya sama",
         "Audio" | "AudioClip" =>
             "Edit: ganti bunyi durasi & ukuran berkas sama persis",
+        "Resource Audio" =>
+            "Edit PERCOBAAN: ganti bank FSB5 di .resource durasi/Hz/kanal sama, nama berkas tetap, cadangan dulu",
+        "Resource Video" =>
+            "Edit PERCOBAAN: ganti stream video di .resource format & durasi sama, nama berkas tetap, cadangan dulu",
         "Material" =>
             "Edit: ubah warna/kilap/pantulan, teksturnya jangan diganti nama",
         "GameObject" =>
@@ -113,14 +119,15 @@ pub fn preview_index(kodename: &str) -> i32 {
     PRATINJAU.iter().position(|k| *k == kodename).map(|i| i as i32).unwrap_or(-1)
 }
 
-/// Normalisasi kata pencarian: huruf kecil; garis bawah dan spasi setara
-/// (ff coin texture = ff_coin_texture), pemisah berulang dirapatkan,
+/// Normalisasi kata pencarian: huruf kecil; garis bawah, titik, dan spasi
+/// setara (ff coin texture = ff_coin_texture, <hash>.resource =
+/// <hash> resource), pemisah berulang dirapatkan,
 /// tanda liar SQL dibuang. Dipakai untuk query dan teks indeks SQLite.
 pub fn normalize_query(q: &str) -> String {
     q.to_lowercase()
         .chars()
         .filter(|c| *c != '%' && *c != '\\')
-        .map(|c| if c == '_' { ' ' } else { c })
+        .map(|c| if c == '_' || c == '.' { ' ' } else { c })
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -184,6 +191,8 @@ mod tests {
         assert!(describe("Collision", "CapsuleHuman").contains("badan pemain"));
         assert!(describe("Collision", "IceWall_Bunker_A").contains("gloo"));
         assert!(edit_hint("Collision").contains("PERCOBAAN"));
+        assert!(describe("Resource Audio", "BGM_Ingame_Jump_Rank").contains(".resource"));
+        assert!(edit_hint("Resource Audio").contains("FSB5"));
     }
     #[test]
     fn pratinjau_dan_query() {
@@ -194,5 +203,7 @@ mod tests {
         assert_eq!(normalize_query("ff_coin_texture"), "ff coin texture");
         assert_eq!(normalize_query("FF__coin  texture"), "ff coin texture");
         assert_eq!(normalize_query("ff _ coin"), "ff coin");
+        assert_eq!(normalize_query("048c884f.resource"), "048c884f resource");
+        assert_eq!(normalize_query("048c884f resource"), "048c884f resource");
     }
 }

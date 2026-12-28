@@ -35,6 +35,6 @@ public final class RustCore {
         // spasi setara, pemisah berulang dirapatkan, % dan \ dibuang.
         return q.toLowerCase(java.util.Locale.ROOT)
                 .replace("%", "").replace("\\", "")
-                .replaceAll("[_\\s]+", " ").trim();
+                .replaceAll("[_.\\s]+", " ").trim();
     }
 }

@@ -1,7 +1,8 @@
 # Kodename VIP
 
-Katalog kodename aset multi game: FF22LAN (9.526 aset, termasuk
-1.724 collision berkodename) dan BUSSID (10.257 objek). Cari codename
+Katalog kodename aset multi game: FF22LAN (10.791 aset, termasuk
+1.724 collision berkodename dan 1.265 berkas .resource) dan BUSSID
+(10.639 objek, termasuk 382 berkas .resource). Cari codename
 hash atau nama aset, salin kodename, pratinjau gambar contoh,
 keterangan isi, dan panduan edit per jenis. Baris Collision FF22LAN
 memuat info penggunaan tiap collider (badan pemain, gloo, kendaraan,
@@ -39,7 +40,7 @@ v1.0.5: preview gambar asli SEMUA aset (bukan lagi 13 contoh):
 FF22LAN 9.526 baris (tekstur asli, render mesh, waveform audio,
 diagram collision) dan BUSSID 10.257 baris (tekstur/sprite asli,
 render mesh/GameObject, nilai PhysicMaterial, kartu MonoScript,
-diagram komponen, dll), atlas WebP tile 96x96 di assets/pratinjau/.
+diagram komponen, dll), atlas WebP tile 96x96 di dalam APK.
 Kodename BUSSID diperbaiki jadi nama file aset Unity (bundle
 default/d_jateng/dst, sharedassets/level, hash); nama "(Instance)"
 diganti nama objek/perujuk aslinya. Yang disalin selalu kodename,
@@ -64,3 +65,71 @@ Tiap baris memuat cara pakai/edit dan hasil edit menurut logika game,
 berlabel PERCOBAAN sampai terbukti di perangkat. Database versi 6
 agar info baru terimpor saat upgrade; penjelasan ikut terindeks
 pencarian.
+
+v1.0.7: pratinjau dihapus dari APK, jadi APK jauh lebih kecil.
+Preview diunduh saat pertama dibutuhkan dari alamat yang tidak
+diumumkan, lalu di-cache di disk + memori; gambar yang sudah
+terunduh tetap tampil offline. Bila offline dan gambar belum pernah
+terunduh, yang tampil placeholder penanda jenis, dan unduhan dicoba
+lagi sesudah jeda singkat. Aplikasi kini memakai izin INTERNET
+khusus untuk unduhan preview ini. Fitur lain tidak berubah.
+
+v1.0.8: penjelasan tiap aset ditulis ulang khusus aset itu (peran,
+proporsi bounds/dimensi/durasi/komposisi collider/komponen dari data
+barisnya sendiri) dan seksi generik per jenis di detail (Isi aset,
+Logika game, Cara edit, Hasil edit yang sama untuk semua aset sejenis)
+dihapus. Istilah mesh diluruskan: angka segitiga adalah jumlah muka
+segitiga kecil pembentuk permukaan model (mis. bilah Hoodedkiller_Blade
+872 vertex, 778 muka segitiga), bukan bentuk modelnya yang segitiga.
+Database versi 7 agar penjelasan baru terimpor saat upgrade.
+
+v1.0.9: semua bentuk, informasi, cara edit, dan guna tiap aset
+dipetakan berdasarkan logika game aslinya dalam lima bagian
+(Bentuk, Guna di game, Informasi, Cara edit, Hasil edit) yang
+diturunkan dari data baris itu sendiri: proporsi bounds/dimensi/
+durasi/komposisi collider/komponen, peran logika (1P/3P/ST/PickUp/
+BackWP/default/skin/kanal D-N-S-M, collision solid/trigger/UI/gloo/
+kendaraan, BUSSID UI/simpul rute/chunk MeshSplit/material fisika/
+skrip), sumber/path_id/file saudara/status skin, serta cara edit dan
+hasilnya dengan parameter aset ini. Kalimat hanya sama bila kelompok
+logika gamenya memang sama. Salah label kendaraan Pickup pada varian
+PickUp loot FF22LAN dikoreksi. Database versi 8.
+
+v1.0.10: semua berkas .resource masuk katalog. FF22LAN 1.265 berkas
+assets/bin/Data/<hash>.resource (1.264 stream audio FSB5 pasangan
+AudioClip, termasuk BGM_Ingame_Jump_Rank
+048c884fda725f54297cf73bb8c617e2.resource, plus 1 stream video
+Video_Room.mp4) dan BUSSID 382 berkas .resource (380 klip audio hash
+plus sharedassets4.resource dan sharedassets7.resource stream bersama
+2 dan 18 klip). Jenis baru Resource Audio/Resource Video dengan chip
+filter sendiri; yang disalin kodename penuh termasuk .resource;
+pencarian menganggap titik dan spasi setara, jadi "<hash>.resource",
+"<hash> resource", dan ".resource" semua ketemu. Preview FF22LAN
+memakai waveform klip Audio pasangannya; preview BUSSID waveform
+asli sampelnya sendiri, tidak masuk APK. Tiap baris
+memuat bentuk, guna, informasi, cara edit, dan hasil edit menurut
+logika game. Database versi 9 agar baris baru terimpor saat upgrade.
+
+v1.0.11: skin/default bawaan FF22LAN ditandai. 837 baris ber-badge
+di daftar (750 SKIN DEFAULT, 58 DEFAULT BAWAAN, 29 BENTUK DASAR PET)
+dengan tingkat bukti TERBUKTI/DUGAAN/campuran apa adanya dari peta
+skin default, chip filter "Default", status default di detail, dan
+bisa dicari dengan kata "skin default". 17 baris yang eksplisit bukan
+skin default (ikon emote, UI profil/clan, prefab avatar, battle flag
+Pirate) ditandai sebagai bukan di detail. BUSSID tidak ditandai:
+livery bawaan (defaultLivery) terbukti ada di game tetapi teksturnya
+tidak ada di katalog, jadi tidak dikarang. Database versi 10.
+
+v1.0.12: auto-update manifest thumbnail existing. Aplikasi membaca
+manifest.tsv dari alamat preview yang sama (refresh berkala sekali
+per menit, conditional ETag/Last-Modified, cache manifest di disk)
+dan hanya mengunduh thumbnail yang terdaftar di manifest — yaitu
+yang benar-benar sudah ter-upload ke U3. Thumbnail yang belum
+terdaftar tampil placeholder jujur "belum ada" tanpa menembak 404
+per baris, lalu muncul sendiri begitu manifest berikutnya
+mendaftarkannya; thumbnail yang diganti di U3 terdeteksi dari hash
+sha256 di manifest dan diunduh ulang. Rilis/upload thumbnail bisa
+bertahap, tidak menunggu semua thumbnail selesai. Manifest dibuat
+dari berkas yang sudah ter-upload dengan
+tools/buat_manifest_thumbnail.py dan di-upload terakhir sesudah
+gambarnya.

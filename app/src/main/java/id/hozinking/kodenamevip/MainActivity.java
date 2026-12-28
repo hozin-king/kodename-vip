@@ -39,7 +39,16 @@ import androidx.recyclerview.widget.RecyclerView;
 
 
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -47,6 +56,9 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.List;
 import java.util.Locale;
+import java.util.Properties;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -68,79 +80,604 @@ public class MainActivity extends Activity {
     private static final String[] GAMES = {"ff22lan", "bussid"};
     private static final String[] GAME_LABELS = {"FF22LAN", "BUSSID"};
 
-    // Preview gambar asli semua aset: atlas WebP per game di
-    // assets/pratinjau/<ff|bussid>-NNN.webp, tile 96x96 grid 10x10
-    // (sheet 960x960). Indeks tile per baris disimpan di TSV/DB.
-    // Sheet didecode di utas latar (bukan saat bind) dan di-cache LRU
-    // kecil; tile hasil crop juga di-cache. Penanda jenis hanya tampil
-    // sesaat selagi tile dimuat, bukan preview akhir.
-    private static final int TILE = 96, GRID = 10, PER_SHEET = GRID * GRID;
-    private final ExecutorService previewExec = Executors.newFixedThreadPool(2);
-    private final LinkedHashMap<String, Bitmap> sheetCache =
-            new LinkedHashMap<String, Bitmap>(8, 0.75f, true) {
-                @Override protected boolean removeEldestEntry(Map.Entry<String, Bitmap> e) {
-                    return size() > 4;
-                }
-            };
-    private final LinkedHashMap<String, Bitmap> tileCache =
+    // Preview gambar asli semua aset: TIDAK di dalam APK dan TIDAK
+    // digabung jadi sheet/atlas. Satu gambar = satu berkas = satu URL,
+    // tertata per folder menurut preview itu untuk apa:
+    //   <game>/<jenis>/<nama>--<kodename>--p<indeks>.webp
+    // mis. ff22lan/mesh-3d/... , bussid/gameobject/... (di bawah alamat
+    // yang tidak diumumkan). Gambar diunduh saat dibutuhkan, lalu
+    // di-cache di disk (cacheDir/pratinjau/<game>/<jenis>/...) +
+    // memori LRU.
+    //
+    // Auto update preview: gambar yang sudah ter-cache tetap langsung
+    // ditampilkan (daftar tidak menunggu jaringan), lalu di latar
+    // direvalidasi paling sering sekali per menit per gambar memakai
+    // ETag/Last-Modified tersimpan (304 = belum berubah, nyaris tanpa
+    // data). Begitu gambar baru di-upload — termasuk menimpa nama
+    // berkas yang sama — unduhan berikutnya mengambil versi baru,
+    // mengganti cache disk+memori, dan baris yang sedang tampil
+    // digambar ulang. Gambar yang belum pernah ter-cache diunduh dulu
+    // baru ditampilkan; selama menunggu/gagal, penanda jenis tampil
+    // sebagai placeholder dan unduhan dicoba lagi otomatis beberapa
+    // kali. v1.0.12: daftar thumbnail yang BENAR-BENAR sudah ada di
+    // U3 dibaca dari manifest.tsv di alamat yang sama (auto update
+    // berkala + cache manifest di disk). Hanya thumbnail terdaftar
+    // di manifest yang diunduh; yang belum terdaftar tampil
+    // placeholder jujur "belum ada" tanpa menembak 404 per baris,
+    // dan muncul sendiri begitu manifest berikutnya mendaftarkannya
+    // — rilis tidak menunggu semua thumbnail selesai di-upload.
+    // kali, jadi preview yang baru di-upload muncul sendiri tanpa
+    // harus scroll/membuka ulang.
+    // Segmen alamat disimpan ter-encode agar tidak tampil sebagai
+    // teks polos yang mudah dicari/ditebak.
+    private static final int[] PRATINJAU_SEGMENT_ENCODED = {
+            18, 13, 45, 18, 48, 13, 119, 20, 23, 24, 8, 49, 11, 17, 63, 60, 9, 20, 35, 56, 110, 53, 24, 52, 17, 54, 108, 29, 12, 59, 18, 63
+    };
+
+    private static String pratinjauBase() {
+        StringBuilder segment = new StringBuilder(PRATINJAU_SEGMENT_ENCODED.length);
+        for (int value : PRATINJAU_SEGMENT_ENCODED) segment.append((char) (value ^ 0x5A));
+        return "https://u3.hozinking.my.id/" + segment + "/";
+    }
+
+    private static final String PRATINJAU_BASE = pratinjauBase();
+    private static final long GAMBAR_FAIL_COOLDOWN_MS = 10_000;
+    private static final long GAMBAR_REVALIDATE_MS = 60_000;
+    private static final int PREVIEW_RETRY_MAX = 5;
+    private static final long PREVIEW_RETRY_DELAY_MS = 11_000;
+    private static final long DISK_CACHE_MAX_BYTES = 48L * 1024 * 1024;
+    private final ExecutorService previewExec = Executors.newFixedThreadPool(4);
+    private final LinkedHashMap<String, Bitmap> gambarCache =
             new LinkedHashMap<String, Bitmap>(160, 0.75f, true) {
                 @Override protected boolean removeEldestEntry(Map.Entry<String, Bitmap> e) {
                     return size() > 160;
                 }
             };
     private final HashMap<String, Bitmap> placeholderCache = new HashMap<>();
+    private final ConcurrentHashMap<String, Object> gambarLocks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Long> gambarFailAt = new ConcurrentHashMap<>();
+    private final Set<String> gambarRevalidating = ConcurrentHashMap.newKeySet();
+    // Waktu cek kesegaran terakhir per gambar di memori, supaya bind
+    // baris tidak membaca berkas .meta di thread utama tiap gambar.
+    private final ConcurrentHashMap<String, Long> gambarCheckedAt =
+            new ConcurrentHashMap<>();
 
-    private String sheetName(Row r) {
-        return "pratinjau/" + (r.game == 0 ? "ff" : "bussid") + "-"
-                + String.format(Locale.US, "%03d", r.pratinjau / PER_SHEET) + ".webp";
+    // ---- Manifest thumbnail existing (v1.0.12) ----
+    // manifest.tsv: satu baris per thumbnail yang sudah ter-upload,
+    // kolom path + sha256 (format dibuat tools/buat_manifest_thumbnail.py
+    // dari berkas yang benar-benar ada, di-upload TERAKHIR sesudah
+    // gambarnya). Aplikasi tidak mengarang ketersediaan: path yang
+    // tidak terdaftar = belum ada.
+    private static final String MANIFEST_NAME = "manifest.tsv";
+    private static final long MANIFEST_REFRESH_MS = 60_000;
+    private static final int MANIFEST_MAX_BYTES = 8 * 1024 * 1024;
+    private volatile Map<String, String> manifestThumb = null; // null = belum terbaca
+    private volatile long manifestCheckedAt = 0;
+    private final java.util.concurrent.atomic.AtomicBoolean manifestLoading =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final ExecutorService manifestExec = Executors.newSingleThreadExecutor();
+
+    private File manifestCacheFile() {
+        return new File(getCacheDir(), "pratinjau-manifest.tsv");
     }
 
-    private Bitmap tileBitmap(Row r) {
-        if (r.pratinjau < 0) return null;
-        String key = r.game + ":" + r.pratinjau;
-        synchronized (tileCache) {
-            Bitmap hit = tileCache.get(key);
-            if (hit != null) return hit;
-        }
-        String sheet = sheetName(r);
-        Bitmap sheetBm;
-        synchronized (sheetCache) { sheetBm = sheetCache.get(sheet); }
-        if (sheetBm == null) {
+    private boolean thumbTerdaftar(String path) {
+        Map<String, String> m = manifestThumb;
+        return m != null && m.containsKey(path);
+    }
+
+    private String manifestSha(String path) {
+        Map<String, String> m = manifestThumb;
+        return m == null ? null : m.get(path);
+    }
+
+    /** Parse manifest TSV. Baris tidak valid dibuang; path wajib
+     *  pola thumbnail per gambar, tanpa traversal. */
+    private static Map<String, String> parseManifest(byte[] data) {
+        Map<String, String> out = new HashMap<>();
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(
+                new ByteArrayInputStream(data), StandardCharsets.UTF_8))) {
+            String line;
+            int shaIdx = -1;
+            boolean first = true;
+            while ((line = r.readLine()) != null) {
+                if (line.isEmpty()) continue;
+                String[] cols = line.split("\t", -1);
+                if (first) {
+                    first = false;
+                    if (cols[0].trim().equals("path")) {
+                        for (int i = 0; i < cols.length; i++) {
+                            if (cols[i].trim().equals("sha256")) shaIdx = i;
+                        }
+                        continue;
+                    }
+                }
+                String path = cols[0].trim();
+                if (!path.matches("(ff22lan|bussid)/[a-z0-9-]+/[a-z0-9._-]+\\.webp")) continue;
+                String sha = "";
+                if (shaIdx >= 0 && shaIdx < cols.length) sha = cols[shaIdx].trim();
+                if (!sha.matches("[0-9a-fA-F]{64}")) sha = "";
+                out.put(path, sha.toLowerCase(Locale.US));
+            }
+        } catch (Exception ignored) { }
+        return out;
+    }
+
+    private void loadManifestCache() {
+        File f = manifestCacheFile();
+        if (!f.isFile() || f.length() == 0 || f.length() > MANIFEST_MAX_BYTES) return;
+        try {
+            byte[] data = new byte[(int) f.length()];
+            try (FileInputStream in = new FileInputStream(f)) {
+                int off = 0, n;
+                while (off < data.length && (n = in.read(data, off, data.length - off)) != -1) off += n;
+            }
+            manifestThumb = parseManifest(data);
+        } catch (Exception ignored) { }
+    }
+
+    /** Refresh manifest di latar: conditional (ETag/Last-Modified),
+     *  paling sering sekali per menit. Manifest berubah -> baris
+     *  yang tampil digambar ulang, thumbnail yang baru terdaftar
+     *  muncul sendiri tanpa buka ulang aplikasi. 404 tanpa cache =
+     *  manifest belum di-upload: anggap kosong (placeholder jujur),
+     *  dicoba lagi berkala; 404 dengan cache = cache dipertahankan. */
+    private void refreshManifest() {
+        long now = System.currentTimeMillis();
+        if (now - manifestCheckedAt < MANIFEST_REFRESH_MS) return;
+        if (!manifestLoading.compareAndSet(false, true)) return;
+        manifestExec.execute(() -> {
+            HttpURLConnection conn = null;
             try {
-                sheetBm = BitmapFactory.decodeStream(getAssets().open(sheet));
-            } catch (Exception e) { return null; }
-            if (sheetBm == null) return null;
-            synchronized (sheetCache) { sheetCache.put(sheet, sheetBm); }
-        }
-        int pos = r.pratinjau % PER_SHEET;
-        int x = (pos % GRID) * TILE, y = (pos / GRID) * TILE;
-        if (x + TILE > sheetBm.getWidth() || y + TILE > sheetBm.getHeight()) return null;
-        Bitmap tile = Bitmap.createBitmap(sheetBm, x, y, TILE, TILE);
-        synchronized (tileCache) { tileCache.put(key, tile); }
-        return tile;
-    }
-
-    /** Pasang preview asli ke ImageView; selama sheet didecode tampil
-     *  penanda jenis, lalu diganti tile asli. Token mencegah tile basi
-     *  menimpa baris yang sudah di-recycle. */
-    private void loadPreview(ImageView view, Row r) {
-        final String token = r.game + ":" + r.pratinjau + ":" + r.kodename;
-        view.setTag(token);
-        if (r.pratinjau < 0) { view.setImageBitmap(placeholder(r)); return; }
-        synchronized (tileCache) {
-            Bitmap hit = tileCache.get(r.game + ":" + r.pratinjau);
-            if (hit != null) { view.setImageBitmap(hit); return; }
-        }
-        view.setImageBitmap(placeholder(r));
-        previewExec.execute(() -> {
-            Bitmap tile = tileBitmap(r);
-            if (tile == null) return;
-            main.post(() -> { if (token.equals(view.getTag())) view.setImageBitmap(tile); });
+                if (manifestThumb == null) loadManifestCache();
+                File metaFile = new File(getCacheDir(), "pratinjau-manifest.meta");
+                Properties meta = new Properties();
+                if (metaFile.isFile()) {
+                    try (FileInputStream in = new FileInputStream(metaFile)) { meta.load(in); }
+                    catch (Exception ignored) { }
+                }
+                conn = (HttpURLConnection) new URL(PRATINJAU_BASE + MANIFEST_NAME).openConnection();
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(15000);
+                conn.setUseCaches(false);
+                conn.setRequestProperty("User-Agent", "KodenameVIP/1.0.12");
+                if (meta.getProperty("etag") != null) {
+                    conn.setRequestProperty("If-None-Match", meta.getProperty("etag"));
+                }
+                if (meta.getProperty("lastModified") != null) {
+                    conn.setRequestProperty("If-Modified-Since", meta.getProperty("lastModified"));
+                }
+                int code = conn.getResponseCode();
+                manifestCheckedAt = System.currentTimeMillis();
+                if (code == HttpURLConnection.HTTP_NOT_MODIFIED) return;
+                if (code == HttpURLConnection.HTTP_NOT_FOUND) {
+                    if (manifestThumb == null) {
+                        manifestThumb = new HashMap<>();
+                        main.post(this::refreshVisiblePreviews);
+                    }
+                    return;
+                }
+                if (code != HttpURLConnection.HTTP_OK) return;
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                try (InputStream in = conn.getInputStream()) {
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        bos.write(buf, 0, n);
+                        if (bos.size() > MANIFEST_MAX_BYTES) return;
+                    }
+                }
+                byte[] data = bos.toByteArray();
+                Map<String, String> baru = parseManifest(data);
+                Properties newMeta = new Properties();
+                if (conn.getHeaderField("ETag") != null) {
+                    newMeta.setProperty("etag", conn.getHeaderField("ETag"));
+                }
+                if (conn.getHeaderField("Last-Modified") != null) {
+                    newMeta.setProperty("lastModified", conn.getHeaderField("Last-Modified"));
+                }
+                try (FileOutputStream out = new FileOutputStream(metaFile)) {
+                    newMeta.store(out, null);
+                } catch (Exception ignored) { }
+                File tmp = new File(getCacheDir(), "pratinjau-manifest.tsv.tmp");
+                try (FileOutputStream out = new FileOutputStream(tmp)) { out.write(data); }
+                if (!tmp.renameTo(manifestCacheFile())) tmp.delete();
+                boolean berubah = !baru.equals(manifestThumb);
+                manifestThumb = baru;
+                if (berubah) main.post(this::refreshVisiblePreviews);
+            } catch (Exception ignored) {
+                manifestCheckedAt = System.currentTimeMillis();
+            } finally {
+                if (conn != null) conn.disconnect();
+                manifestLoading.set(false);
+            }
         });
     }
 
-    private Bitmap placeholder(Row r) {
-        Bitmap cached = placeholderCache.get(r.jenis);
+    private final Runnable manifestTicker = new Runnable() {
+        @Override public void run() {
+            refreshManifest();
+            main.postDelayed(this, MANIFEST_REFRESH_MS);
+        }
+    };
+
+    /** Slug nama folder/berkas preview: huruf kecil ASCII + angka,
+     *  sisanya jadi '-', '-' beruntun diringkas, ujung dipotong.
+     *  WAJIB identik dengan slug() di buat_preview_per_gambar.py,
+     *  generator berkas yang di-upload ke U3. */
+    private static String slugPreview(String s, int cap) {
+        StringBuilder out = new StringBuilder(s.length());
+        boolean lastDash = true; // sekaligus membuang '-' di awal
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 'A' && c <= 'Z') c = (char) (c + 32);
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+                out.append(c);
+                lastDash = false;
+            } else if (!lastDash) {
+                out.append('-');
+                lastDash = true;
+            }
+        }
+        String r = out.toString();
+        if (r.endsWith("-")) r = r.substring(0, r.length() - 1);
+        if (r.length() > cap) {
+            r = r.substring(0, cap);
+            while (r.endsWith("-")) r = r.substring(0, r.length() - 1);
+        }
+        return r.isEmpty() ? "tanpa" : r;
+    }
+
+    /** Path satu berkas preview baris ini, tertata per folder:
+     *  <game>/<jenis>/<nama>--<kodename>--p<indeks>.webp */
+    private String previewPath(Row r) {
+        return GAMES[r.game] + "/" + slugPreview(r.jenis, 40) + "/"
+                + slugPreview(r.nama, 60) + "--" + slugPreview(r.kodename, 48)
+                + "--p" + r.pratinjau + ".webp";
+    }
+
+    /** Gambar preview dari cache memori, lalu cache disk, terakhir
+     *  unduh U3. Cache yang ada langsung dipakai; kesegarannya dicek
+     *  di latar (maybeRevalidateGambar) supaya gambar yang baru
+     *  di-upload ke U3 menggantikan yang lama tanpa menunggu
+     *  aplikasi dibuka ulang. Kunci per berkas: baris-baris dengan
+     *  gambar yang sama yang tampil bersamaan tidak mengunduh
+     *  berkas yang sama berkali-kali. */
+    private Bitmap gambarBitmap(Row r) {
+        if (r.pratinjau < 0) return null;
+        String path = previewPath(r);
+        synchronized (gambarCache) {
+            Bitmap hit = gambarCache.get(path);
+            if (hit != null) { maybeRevalidateGambar(path); return hit; }
+        }
+        Object lock = gambarLocks.computeIfAbsent(path, k -> new Object());
+        synchronized (lock) {
+            synchronized (gambarCache) {
+                Bitmap hit = gambarCache.get(path);
+                if (hit != null) { maybeRevalidateGambar(path); return hit; }
+            }
+            Bitmap bm = gambarFromDisk(path);
+            if (bm != null) {
+                synchronized (gambarCache) { gambarCache.put(path, bm); }
+                maybeRevalidateGambar(path);
+                return bm;
+            }
+            // Belum ter-cache dan tidak terdaftar di manifest =
+            // thumbnail-nya memang belum ada di U3. Jangan tembak
+            // jaringan per baris; placeholder jujur saja, manifest
+            // berkala yang akan mendaftarkannya nanti.
+            if (!thumbTerdaftar(path)) { refreshManifest(); return null; }
+            // Terdaftar: unduh dulu, baru tampilkan.
+            FetchResult hasil = fetchGambar(path, false);
+            if (hasil != null && hasil.bm != null) {
+                synchronized (gambarCache) { gambarCache.put(path, hasil.bm); }
+                return hasil.bm;
+            }
+            return null;
+        }
+    }
+
+    private File gambarFile(String path) {
+        File dir = new File(getCacheDir(), "pratinjau");
+        File f = new File(dir, path);
+        File parent = f.getParentFile();
+        if (parent != null && !parent.exists()) parent.mkdirs();
+        return f;
+    }
+
+    private File gambarMetaFile(String path) {
+        File f = gambarFile(path);
+        return new File(f.getParentFile(), f.getName() + ".meta");
+    }
+
+    private Bitmap gambarFromDisk(String path) {
+        File f = gambarFile(path);
+        if (!f.isFile() || f.length() == 0) return null;
+        Bitmap bm = BitmapFactory.decodeFile(f.getAbsolutePath());
+        if (bm == null) { // cache rusak: buang, unduh ulang
+            f.delete(); gambarMetaFile(path).delete(); return null;
+        }
+        f.setLastModified(System.currentTimeMillis()); // urutan LRU disk
+        return bm;
+    }
+
+    /** Metadata revalidasi per gambar: ETag/Last-Modified dari
+     *  respons U3 terakhir + waktu cek terakhir, disimpan di
+     *  samping cache. */
+    private Properties readGambarMeta(String path) {
+        Properties meta = new Properties();
+        File f = gambarMetaFile(path);
+        if (f.isFile()) {
+            try (FileInputStream in = new FileInputStream(f)) {
+                meta.load(in);
+            } catch (Exception ignored) { }
+        }
+        return meta;
+    }
+
+    private void writeGambarMeta(String path, String etag,
+                                 String lastModified, long checkedAt) {
+        writeGambarMeta(path, etag, lastModified, checkedAt, manifestSha(path));
+    }
+
+    private void writeGambarMeta(String path, String etag,
+                                 String lastModified, long checkedAt, String sha) {
+        Properties meta = new Properties();
+        if (etag != null && !etag.isEmpty()) meta.setProperty("etag", etag);
+        if (lastModified != null && !lastModified.isEmpty()) {
+            meta.setProperty("lastModified", lastModified);
+        }
+        if (sha != null && !sha.isEmpty()) meta.setProperty("sha256", sha);
+        meta.setProperty("checkedAt", Long.toString(checkedAt));
+        gambarCheckedAt.put(path, checkedAt);
+        try (FileOutputStream out = new FileOutputStream(gambarMetaFile(path))) {
+            meta.store(out, null);
+        } catch (Exception ignored) { }
+    }
+
+    private static final class FetchResult {
+        final Bitmap bm; final boolean changed;
+        FetchResult(Bitmap bm, boolean changed) {
+            this.bm = bm; this.changed = changed;
+        }
+    }
+
+    /** Unduh satu berkas gambar preview dari U3. Bila conditional
+     *  dan ETag/Last-Modified tersimpan ada, kirim
+     *  If-None-Match/If-Modified-Since: 304 berarti gambar di U3
+     *  belum berubah (cache tetap dipakai, hanya waktu cek
+     *  diperbarui); 200 berarti ada versi baru — file cache diganti
+     *  sesudah gambarnya terbukti valid. Cache lama tanpa metadata
+     *  (dari versi aplikasi sebelumnya) direvalidasi dengan
+     *  Cache-Control: no-cache supaya tidak dilayani salinan basi. */
+    private FetchResult fetchGambar(String path, boolean conditional) {
+        Long failAt = gambarFailAt.get(path);
+        if (failAt != null
+                && System.currentTimeMillis() - failAt < GAMBAR_FAIL_COOLDOWN_MS) {
+            return null; // baru gagal (mis. offline): placeholder dulu
+        }
+        Properties meta = conditional ? readGambarMeta(path) : new Properties();
+        String etag = meta.getProperty("etag");
+        String lastModified = meta.getProperty("lastModified");
+        File tmp = null;
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(PRATINJAU_BASE + path).openConnection();
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(15000);
+            conn.setUseCaches(false);
+            conn.setRequestProperty("User-Agent", "KodenameVIP/1.0.12");
+            if (conditional) {
+                if (etag != null) conn.setRequestProperty("If-None-Match", etag);
+                if (lastModified != null) {
+                    conn.setRequestProperty("If-Modified-Since", lastModified);
+                }
+                if (etag == null && lastModified == null) {
+                    conn.setRequestProperty("Cache-Control", "no-cache");
+                }
+            }
+            int code = conn.getResponseCode();
+            if (code == HttpURLConnection.HTTP_NOT_MODIFIED) {
+                writeGambarMeta(path, etag, lastModified,
+                        System.currentTimeMillis());
+                gambarFailAt.remove(path);
+                return new FetchResult(null, false); // belum berubah
+            }
+            if (code != HttpURLConnection.HTTP_OK) {
+                throw new IOException("HTTP " + code);
+            }
+            File dest = gambarFile(path);
+            tmp = new File(dest.getParentFile(), dest.getName() + ".tmp");
+            try (InputStream in = conn.getInputStream();
+                 FileOutputStream out = new FileOutputStream(tmp)) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+            }
+            // Validasi dulu sebelum masuk cache disk: respons bukan
+            // gambar (halaman error dsb) tidak boleh tersimpan.
+            Bitmap bm = BitmapFactory.decodeFile(tmp.getAbsolutePath());
+            if (bm == null) throw new IOException("bukan gambar valid");
+            String newEtag = conn.getHeaderField("ETag");
+            String newLastModified = conn.getHeaderField("Last-Modified");
+            boolean sameAsCached = conditional && etag != null
+                    && etag.equals(newEtag);
+            if (!tmp.renameTo(dest)) {
+                tmp.delete(); // rename gagal: tampilkan hasil decode saja
+                return new FetchResult(bm, !sameAsCached);
+            }
+            writeGambarMeta(path, newEtag, newLastModified,
+                    System.currentTimeMillis());
+            gambarFailAt.remove(path);
+            pruneDiskCache(dest);
+            return new FetchResult(bm, !sameAsCached);
+        } catch (Exception e) {
+            if (tmp != null) tmp.delete();
+            gambarFailAt.put(path, System.currentTimeMillis());
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    /** Jadwalkan cek kesegaran gambar di latar, paling sering sekali
+     *  per GAMBAR_REVALIDATE_MS per gambar dan tidak dobel
+     *  bersamaan. Bila U3 punya versi baru: cache memori diganti,
+     *  lalu daftar/detail yang sedang tampil digambar ulang
+     *  sehingga gambar baru langsung terlihat. */
+    private void maybeRevalidateGambar(String path) {
+        if (!thumbTerdaftar(path)) return; // belum terdaftar: cache lokal saja
+        Long memCheckedAt = gambarCheckedAt.get(path);
+        if (memCheckedAt != null
+                && System.currentTimeMillis() - memCheckedAt < GAMBAR_REVALIDATE_MS) {
+            return;
+        }
+        if (!gambarRevalidating.add(path)) return;
+        previewExec.execute(() -> {
+            try {
+                long checkedAt = 0;
+                try {
+                    checkedAt = Long.parseLong(
+                            readGambarMeta(path).getProperty("checkedAt", "0"));
+                } catch (Exception ignored) { }
+                gambarCheckedAt.put(path, checkedAt);
+                String shaM = manifestSha(path);
+                boolean shaBedaAwal = shaM != null && !shaM.isEmpty()
+                        && !shaM.equals(readGambarMeta(path).getProperty("sha256", ""));
+                if (!shaBedaAwal
+                        && System.currentTimeMillis() - checkedAt < GAMBAR_REVALIDATE_MS) {
+                    return;
+                }
+                Object lock = gambarLocks.computeIfAbsent(path, k -> new Object());
+                // Hash di manifest beda dari hash cache = thumbnail
+                // diganti di U3: ambil segar, jangan conditional.
+                String shaManifest = manifestSha(path);
+                String shaCache = readGambarMeta(path).getProperty("sha256", "");
+                boolean shaBeda = shaManifest != null && !shaManifest.isEmpty()
+                        && !shaManifest.equals(shaCache);
+                if (shaBeda) gambarCheckedAt.put(path, 0L);
+                FetchResult hasil;
+                synchronized (lock) { hasil = fetchGambar(path, !shaBeda); }
+                gambarCheckedAt.put(path, System.currentTimeMillis());
+                if (hasil == null || !hasil.changed || hasil.bm == null) return;
+                synchronized (gambarCache) { gambarCache.put(path, hasil.bm); }
+                main.post(this::refreshVisiblePreviews);
+            } finally {
+                gambarRevalidating.remove(path);
+            }
+        });
+    }
+
+    /** Gambar ulang preview yang sedang tampil sesudah gambar baru
+     *  terunduh: baris daftar yang terlihat + popup detail bila terbuka. */
+    private void refreshVisiblePreviews() {
+        if (adapter != null) adapter.notifyDataSetChanged();
+        if (detailOverlay != null
+                && detailOverlay.getVisibility() == View.VISIBLE
+                && detailRow != null && detailThumb != null) {
+            loadPreview(detailThumb, detailRow);
+        }
+    }
+
+    /** Jaga cache disk di bawah batas: hapus gambar tertua lebih
+     *  dulu (lastModified diperbarui tiap cache hit), menelusuri
+     *  folder game/jenis di bawah cacheDir/pratinjau. */
+    private void pruneDiskCache(File keep) {
+        try {
+            File root = new File(getCacheDir(), "pratinjau");
+            // Sheet atlas struktur lama di root cache sudah tidak
+            // dipakai (preview sekarang per gambar di subfolder).
+            File[] rootEntries = root.listFiles();
+            if (rootEntries != null) {
+                for (File e : rootEntries) {
+                    if (e.isFile() && (e.getName().endsWith(".webp")
+                            || e.getName().endsWith(".webp.meta"))) e.delete();
+                }
+            }
+            List<File> files = new ArrayList<>();
+            collectWebp(root, files);
+            long total = 0;
+            for (File f : files) total += f.length();
+            if (total <= DISK_CACHE_MAX_BYTES) return;
+            files.sort((a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+            for (File f : files) {
+                if (total <= DISK_CACHE_MAX_BYTES) break;
+                if (f.equals(keep)) continue;
+                long len = f.length();
+                if (f.delete()) {
+                    total -= len;
+                    new File(f.getParentFile(), f.getName() + ".meta").delete();
+                }
+            }
+        } catch (Exception ignored) { }
+    }
+
+    private void collectWebp(File dir, List<File> out) {
+        File[] entries = dir.listFiles();
+        if (entries == null) return;
+        for (File e : entries) {
+            if (e.isDirectory()) collectWebp(e, out);
+            else if (e.getName().endsWith(".webp")) out.add(e);
+        }
+    }
+
+    /** Pasang preview asli ke ImageView; selama gambar diambil dari
+     *  cache/unduhan tampil penanda jenis, lalu diganti gambar asli.
+     *  Gambar dari cache langsung tampil sambil direvalidasi di
+     *  latar. Belum ter-cache: diunduh dulu baru ditampilkan; gagal
+     *  (offline/gambar belum di-upload): placeholder tetap tampil
+     *  dan unduhan dicoba lagi otomatis beberapa kali selama baris
+     *  ini masih tampil, jadi begitu gambarnya di-upload ke U3
+     *  preview-nya muncul sendiri. Token mencegah gambar basi
+     *  menimpa baris yang sudah di-recycle. */
+    private void loadPreview(ImageView view, Row r) {
+        loadPreview(view, r, 0);
+    }
+
+    private void loadPreview(ImageView view, Row r, int attempt) {
+        final String token = r.game + ":" + r.pratinjau + ":" + r.kodename;
+        view.setTag(token);
+        if (r.pratinjau < 0) { view.setImageBitmap(placeholder(r, true)); return; }
+        String path = previewPath(r);
+        synchronized (gambarCache) {
+            Bitmap hit = gambarCache.get(path);
+            if (hit != null) {
+                view.setImageBitmap(hit);
+                maybeRevalidateGambar(path);
+                return;
+            }
+        }
+        boolean belumAda = manifestThumb != null && !thumbTerdaftar(path);
+        view.setImageBitmap(placeholder(r, belumAda));
+        if (belumAda) { refreshManifest(); return; }
+        previewExec.execute(() -> {
+            if (!token.equals(view.getTag())) return; // baris sudah di-recycle
+            Bitmap gambar = gambarBitmap(r);
+            if (gambar != null) {
+                main.post(() -> {
+                    if (token.equals(view.getTag())) view.setImageBitmap(gambar);
+                });
+            } else if (manifestThumb != null && !thumbTerdaftar(path)) {
+                // Manifest baru terbaca dan thumbnail ini belum
+                // terdaftar: placeholder jujur, tanpa retry.
+                main.post(() -> {
+                    if (token.equals(view.getTag())) {
+                        view.setImageBitmap(placeholder(r, true));
+                    }
+                });
+            } else if (attempt < PREVIEW_RETRY_MAX) {
+                main.postDelayed(() -> {
+                    if (token.equals(view.getTag())) {
+                        loadPreview(view, r, attempt + 1);
+                    }
+                }, PREVIEW_RETRY_DELAY_MS);
+            }
+        });
+    }
+
+    private Bitmap placeholder(Row r, boolean belumAda) {
+        String kunci = r.jenis + (belumAda ? "|belum" : "|muat");
+        Bitmap cached = placeholderCache.get(kunci);
         if (cached != null) return cached;
         Bitmap bm = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(bm);
@@ -155,16 +692,22 @@ public class MainActivity extends Activity {
         paint.setTypeface(Typeface.DEFAULT_BOLD);
         paint.setTextSize(22);
         String label = r.jenis.startsWith("Mesh") ? "3D" : r.jenis.startsWith("Tekstur") || r.jenis.startsWith("Texture") || r.jenis.startsWith("Sprite") ? "IMG"
-                : r.jenis.startsWith("Audio") ? "AUD" : r.jenis.startsWith("Material") ? "MAT"
+                : r.jenis.startsWith("Resource") ? "RES" : r.jenis.startsWith("Audio") ? "AUD" : r.jenis.startsWith("Material") ? "MAT"
                 : r.jenis.startsWith("Collision") ? "COL" : r.jenis.startsWith("GameObject") ? "OBJ" : r.jenis.length() > 3 ? r.jenis.substring(0, 3).toUpperCase(Locale.US) : r.jenis.toUpperCase(Locale.US);
-        c.drawText(label, 48, 56, paint);
-        placeholderCache.put(r.jenis, bm);
+        c.drawText(label, belumAda ? 48 : 48, belumAda ? 46 : 56, paint);
+        if (belumAda) {
+            paint.setTextSize(13);
+            paint.setTypeface(Typeface.DEFAULT);
+            c.drawText("belum ada", 48, 72, paint);
+        }
+        placeholderCache.put(kunci, bm);
         return bm;
     }
     private AsetDb db;
     private final Handler main = new Handler(Looper.getMainLooper());
     private int game = 0;
     private String jenis = null; // null = semua
+    private boolean hanyaDefault = false; // chip Default: skin/default bawaan saja
     private String query = "";
     private boolean loading = false;
     private boolean endReached = false;
@@ -200,18 +743,27 @@ public class MainActivity extends Activity {
     private int ink, inkSoft, accent;
 
     static final class Row {
-        final String jenis, nama, kodename, info, label, penjelasan;
+        final String jenis, nama, kodename, info, label, penjelasan, tanda;
         final int pratinjau, game;
-        Row(String j, String n, String k, String i, int p, String l, int g, String pj) {
+        Row(String j, String n, String k, String i, int p, String l, int g, String pj, String td) {
             jenis = j; nama = n; kodename = k; info = i; pratinjau = p; label = l; game = g; penjelasan = pj;
+            tanda = td == null ? "" : td;
+        }
+        /** Kepala tanda default untuk badge baris; kosong bila bukan
+         *  default (termasuk tanda BUKAN SKIN DEFAULT, itu detail saja). */
+        String badgeDefault() {
+            if (tanda.isEmpty() || tanda.startsWith("BUKAN")) return "";
+            int titik = tanda.indexOf(" • ");
+            int titik2 = titik < 0 ? -1 : tanda.indexOf(" • ", titik + 3);
+            return titik2 < 0 ? tanda : tanda.substring(0, titik2);
         }
     }
 
     /** SQLite kecil: satu tabel, indeks (game, nama) dan (game, kodename). */
     static final class AsetDb extends SQLiteOpenHelper {
-        AsetDb(Context c) { super(c, "daftar-aset.db", null, 6); }
+        AsetDb(Context c) { super(c, "daftar-aset.db", null, 10); }
         @Override public void onCreate(SQLiteDatabase d) {
-            d.execSQL("CREATE TABLE aset(game TEXT, jenis TEXT, nama TEXT, kodename TEXT, info TEXT, cari TEXT, pratinjau INTEGER, label TEXT, penjelasan TEXT)");
+            d.execSQL("CREATE TABLE aset(game TEXT, jenis TEXT, nama TEXT, kodename TEXT, info TEXT, cari TEXT, pratinjau INTEGER, label TEXT, penjelasan TEXT, tanda TEXT)");
             d.execSQL("CREATE INDEX idx_aset_nama ON aset(game, nama)");
             d.execSQL("CREATE INDEX idx_aset_kode ON aset(game, kodename)");
             d.execSQL("CREATE INDEX idx_aset_jenis ON aset(game, jenis, nama)");
@@ -228,12 +780,22 @@ public class MainActivity extends Activity {
         inkSoft = night ? 0xFF98A1B5 : 0xFF5B6478;
         accent = 0xFF8B5CF6;
         db = new AsetDb(this);
+        // Manifest thumbnail existing: cache dulu (instan), lalu
+        // refresh berkala di latar selama aplikasi terbuka.
+        manifestExec.execute(this::loadManifestCache);
+        refreshManifest();
+        main.postDelayed(manifestTicker, MANIFEST_REFRESH_MS);
         setContentView(buildUi());
         info.setText("Menyiapkan daftar aset…");
         dbExec.execute(() -> {
             ensureImported();
             main.post(() -> { refreshTabs(); buildChips(); reload(); });
         });
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        refreshManifest();
     }
 
     // ---------- data ----------
@@ -265,6 +827,9 @@ public class MainActivity extends Activity {
                         v.put("pratinjau", pv);
                         v.put("label", p.length > 5 ? p[5].trim() : "");
                         v.put("penjelasan", p.length > 6 ? p[6].trim() : "");
+                        // Kolom 8: tanda skin/default bawaan (kosong
+                        // bila bukan; BUSSID belum punya tanda jujur).
+                        v.put("tanda", p.length > 7 ? p[7].trim() : "");
                         // Indeks pencarian ternormalisasi: garis bawah dan
                         // spasi setara di kedua sisi, jadi "ff coin texture"
                         // menemukan ff_coin_texture dan sebaliknya. Batas
@@ -273,7 +838,8 @@ public class MainActivity extends Activity {
                                 + " \u0001 " + RustCore.normalizeQuery(p[2].trim())
                                 + " \u0001 " + RustCore.normalizeQuery(p[0].trim())
                                 + " \u0001 " + RustCore.normalizeQuery(p.length > 3 ? p[3].trim() : "")
-                                + " \u0001 " + RustCore.normalizeQuery(p.length > 6 ? p[6].trim() : ""));
+                                + " \u0001 " + RustCore.normalizeQuery(p.length > 6 ? p[6].trim() : "")
+                                + " \u0001 " + RustCore.normalizeQuery(p.length > 7 ? p[7].trim() : ""));
                         d.insert("aset", null, v);
                     }
                 }
@@ -289,6 +855,7 @@ public class MainActivity extends Activity {
         StringBuilder w = new StringBuilder("game=?");
         args.add(GAMES[game]);
         if (jenis != null) { w.append(" AND jenis=?"); args.add(jenis); }
+        if (hanyaDefault) w.append(" AND tanda<>'' AND tanda NOT LIKE 'BUKAN%'");
         if (!query.isEmpty()) {
             // query dan kolom cari sama-sama ternormalisasi (garis bawah
             // = spasi), cukup satu LIKE pada indeks pencarian.
@@ -327,6 +894,7 @@ public class MainActivity extends Activity {
         if (loading) { if (replace) pendingJump = scrollTarget; return; }
         loading = true;
         final String q = query, j = jenis;
+        final boolean hd = hanyaDefault;
         final int g = game;
         dbExec.execute(() -> {
             List<Row> page = new ArrayList<>();
@@ -345,21 +913,22 @@ public class MainActivity extends Activity {
                 args2.add(String.valueOf(limit));
                 args2.add(String.valueOf(offset));
                 try (Cursor c = d.rawQuery(
-                        "SELECT jenis,nama,kodename,info,pratinjau,label,penjelasan FROM aset WHERE " + where
+                        "SELECT jenis,nama,kodename,info,pratinjau,label,penjelasan,tanda FROM aset WHERE " + where
                                 + " ORDER BY nama LIMIT ? OFFSET ?",
                         args2.toArray(new String[0]))) {
                     while (c.moveToNext()) {
                         page.add(new Row(c.getString(0), c.getString(1),
                                 c.getString(2), c.getString(3), c.getInt(4),
                                 c.getString(5) == null ? "" : c.getString(5), g,
-                                c.getString(6) == null ? "" : c.getString(6)));
+                                c.getString(6) == null ? "" : c.getString(6),
+                                c.getString(7) == null ? "" : c.getString(7)));
                     }
                 }
             } catch (Exception ignored) { }
             final int totalF = total;
             main.post(() -> {
                 loading = false;
-                if (g != game || !q.equals(query) || (j == null ? jenis != null : !j.equals(jenis))) return;
+                if (g != game || hd != hanyaDefault || !q.equals(query) || (j == null ? jenis != null : !j.equals(jenis))) return;
                 if (totalF >= 0) totalRows = totalF;
                 // Jari sudah pindah keluar jendela yang baru tiba:
                 // jangan tampilkan halaman perantara, langsung muat
@@ -396,7 +965,7 @@ public class MainActivity extends Activity {
                 if (!scrollDragging) updateScrollbar();
                 info.setText(String.format(Locale.US, "%s · %,d aset%s · ketuk baris = preview + petunjuk · tombol kanan = salin · seret scrollbar = geser cepat",
                         GAME_LABELS[game], totalRows,
-                        jenis != null ? " · " + jenis : ""));
+                        (jenis != null ? " · " + jenis : "") + (hanyaDefault ? " · Default" : "")));
                 empty.setVisibility(totalRows == 0 ? View.VISIBLE : View.GONE);
                 if (totalRows == 0) {
                     empty.setText(query.isEmpty()
@@ -548,6 +1117,7 @@ public class MainActivity extends Activity {
                 if (game == idx) return;
                 game = idx;
                 jenis = null;
+                hanyaDefault = false;
                 refreshTabs();
                 buildChips();
                 reload();
@@ -719,6 +1289,23 @@ public class MainActivity extends Activity {
 
     private void buildChips() {
         chipRow.removeAllViews();
+        // Chip Default: hanya skin/default bawaan/bentuk dasar yang
+        // ditandai di katalog (FF22LAN; BUSSID belum ada tanda jujur).
+        TextView chipDefault = new TextView(this);
+        chipDefault.setText("Default");
+        chipDefault.setTextSize(13);
+        chipDefault.setTextColor(hanyaDefault ? Color.WHITE : ink);
+        chipDefault.setTypeface(hanyaDefault ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        chipDefault.setBackground(glass(hanyaDefault ? accent : 0x33FFFFFF, 999));
+        chipDefault.setPadding(dp(14), dp(7), dp(14), dp(7));
+        chipDefault.setOnClickListener(v -> {
+            hanyaDefault = !hanyaDefault;
+            buildChips();
+            reload();
+        });
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-2, -2);
+        dlp.rightMargin = dp(8);
+        chipRow.addView(chipDefault, dlp);
         List<String> all = new ArrayList<>();
         all.add(null);
         all.addAll(jenisList());
@@ -850,9 +1437,20 @@ public class MainActivity extends Activity {
     private void showDetail(Row r) {
         detailRow = r;
         loadPreview(detailThumb, r);
-        detailNote.setText(r.pratinjau >= 0
-                ? (r.label.isEmpty() ? "Preview gambar asli aset ini" : r.label)
-                : "Preview penanda jenis — gambar asli aset ini belum ada di paket");
+        String statusThumb;
+        if (r.pratinjau < 0) {
+            statusThumb = "Preview penanda jenis — gambar asli aset ini belum ada";
+        } else if (thumbTerdaftar(previewPath(r))) {
+            statusThumb = (r.label.isEmpty() ? "Preview gambar asli aset ini" : r.label)
+                    + " · thumbnail terdaftar di manifest, diunduh otomatis dan auto update";
+        } else if (manifestThumb != null) {
+            statusThumb = "Thumbnail aset ini belum ada di server — placeholder jujur,"
+                    + " muncul sendiri begitu terdaftar di manifest";
+        } else {
+            statusThumb = "Daftar thumbnail (manifest) belum terbaca —"
+                    + " placeholder tampil, dicoba lagi otomatis";
+        }
+        detailNote.setText(statusThumb);
         detailNama.setText(r.nama.isEmpty() ? "(tanpa nama)" : r.nama);
         detailKode.setText(r.kodename);
         detailDesc.setText(detailInfo(r));
@@ -860,163 +1458,24 @@ public class MainActivity extends Activity {
     }
 
 
-    /** Informasi detail selengkap mungkin: identitas aset, isi,
-     *  logika game yang memakai aset ini, cara edit, dan hasil edit
-     *  di dalam game. Dipetakan per jenis untuk FF22LAN & BUSSID.
-     *  Semua teks ini bisa dipilih dan disalin. */
+    /** Detail hanya menampilkan penjelasan khusus aset ini dari
+     *  kolom penjelasan TSV (peran, data terukur, logika game, cara
+     *  edit, hasil edit untuk aset itu sendiri). Seksi generik per
+     *  jenis tidak ditambah lagi: itu yang membuat semua aset sejenis
+     *  terlihat sama. Semua teks bisa dipilih dan disalin. */
     private String detailInfo(Row r) {
         StringBuilder b = new StringBuilder();
         b.append("Game: ").append(GAME_LABELS[r.game]).append("\n");
         b.append("Jenis: ").append(r.jenis).append("\n");
         b.append("Nama aset: ").append(r.nama.isEmpty() ? "(tanpa nama)" : r.nama).append("\n");
         b.append("Kodename (nama file aset Unity): ").append(r.kodename).append("\n");
+        if (!r.tanda.isEmpty())
+            b.append("Status default: ").append(r.tanda).append("\n");
         if (!r.info.isEmpty()) b.append("Info aset: ").append(r.info).append("\n");
         if (!r.label.isEmpty()) b.append("Preview: ").append(r.label).append("\n");
-        b.append("\nIsi aset:\n").append(RustCore.describe(r.jenis, r.nama)).append("\n");
         if (!r.penjelasan.isEmpty())
-            b.append("\nPenjelasan aset ini:\n").append(r.penjelasan).append("\n");
-        b.append("\nLogika game:\n").append(logikaGame(r)).append("\n");
-        b.append("\nCara edit:\n").append(RustCore.editHint(r.jenis)).append("\n");
-        b.append("\nHasil edit di game:\n").append(hasilEdit(r));
+            b.append("\nPenjelasan khusus aset ini:\n").append(r.penjelasan);
         return b.toString();
-    }
-
-    private boolean cocok(Row r, String... kata) {
-        String t = (r.nama + " " + r.info + " " + r.penjelasan).toLowerCase(java.util.Locale.ROOT);
-        for (String k : kata) if (t.contains(k)) return true;
-        return false;
-    }
-
-    /** Kalimat logika khusus baris ini dari pemetaan aset, bukan per jenis saja. */
-    private String logikaKhusus(Row r) {
-        if (r.jenis.equals("Collision")) {
-            if (cocok(r, "capsulehumansnipercollider"))
-                return "Kapsul deteksi sniper di badan pemain: trigger r=0,3 h=1,0 layer Layer_Capsule_Human, "
-                        + "tanpa Rigidbody. Bukan dinding dan tidak menghalangi gerak; pasangan solidnya CapsuleHuman. ";
-            if (cocok(r, "capsulehuman"))
-                return "Kapsul fisik badan pemain: solid r=0,3 h=1,0 layer Layer_Capsule_Human dengan Rigidbody; "
-                        + "varian deteksi sniper-nya berkas terpisah. ";
-            if (cocok(r, "trigger murni", "semua trigger", "zona deteksi", "trigger×"))
-                return "Collider baris ini trigger: zona deteksi yang memicu logika saat pemain/benda masuk, "
-                        + "bukan dinding yang menghalangi gerak atau menghentikan peluru. ";
-            if (cocok(r, "layer ui", "kotak sentuh", "tombol"))
-                return "Kotak sentuh UI: menentukan area ketuk tombol/panel di layar, bukan tabrakan gameplay. ";
-            if (cocok(r, "wheelcollider", "roda kendaraan"))
-                return "Collider kendaraan: roda/bodi menentukan kendaraan menapak, menabrak, dan berbelok. ";
-            if (cocok(r, "icewall", "gloo"))
-                return "Collision gloo wall: dinding pelindung yang muncul saat item dipakai; pola skin bunker Box\u00d74. ";
-        }
-        if (cocok(r, "backwp")) return "Varian BackWP: senjata melee yang terlihat di punggung; file terpisah per senjata dan skin, edit satu tidak menular ke skin lain. ";
-        if (cocok(r, "waitingisland", "waiting island")) return "Bagian Waiting Island (pulau tunggu, scene level4 basis OB32): tampil sebelum pertandingan mulai. ";
-        if (cocok(r, "networkaipartynpc")) return "NPC pesta sosial: zona trigger interaksi/dialog dan kamera foto, bukan musuh atau dinding. ";
-        if (cocok(r, "default polos", "skin default", "tanpa skin")) return "Aset default bawaan: dipakai saat tidak ada skin terpilih; skin mengganti file ini sebagian/seluruhnya. ";
-        if (cocok(r, "1p_")) return "Varian orang pertama (1P): yang dilihat pemain sendiri saat memegang senjata/item. ";
-        if (cocok(r, "3p_")) return "Varian orang ketiga (3P): yang terlihat di tangan karakter dari luar. ";
-        if (cocok(r, "pickup_")) return "Varian PickUp: tampilan item saat tergeletak di tanah untuk diambil. ";
-        if (cocok(r, "peta normal", "normal map")) return "Peta normal: memberi relief permukaan tanpa menambah bentuk 3D. ";
-        if (cocok(r, "peta kilap", "specular")) return "Peta specular/kilap: mengatur pantulan cahaya permukaan material. ";
-        return "";
-    }
-
-    private String logikaGame(Row r) {
-        String khusus = logikaKhusus(r);
-        if (!khusus.isEmpty()) return khusus + logikaUmum(r);
-        return logikaUmum(r);
-    }
-
-    private String logikaUmum(Row r) {
-        switch (r.jenis) {
-            case "Tekstur": case "Texture2D": case "Sprite": case "Cubemap": case "Font":
-                return "Gambar ini ditempel game ke permukaan model/UI lewat material atau sprite. "
-                        + "Kodename adalah alamat file-nya: game memuat file bernama kodename ini, "
-                        + "jadi mengganti isi file yang sama mengubah tampilan tanpa mengubah kode. "
-                        + "Ukuran/format salah membuat tekstur gagal dimuat (pink/hitam) atau game crash.";
-            case "Mesh 3D": case "Mesh":
-                return "Bentuk 3D (titik + segitiga) yang dirender game; material/tekstur memberi warnanya, "
-                        + "collision terpisah menentukan tabrakannya. Mengubah mesh mengubah bentuk terlihat, "
-                        + "bukan kekuatan/kecepatan. Jumlah titik/segitiga berubah bisa membuat impor gagal.";
-            case "Collision":
-                return "Kotak/kapsul tabrakan prefab ini: menentukan pemain/peluru/kendaraan berhenti, "
-                        + "menembus, atau memicu zona (trigger). Info Pakai/Latar di atas menunjukkan "
-                        + "kegunaan dan prefab asalnya. Collision map utama ada di berkas level tanpa kodename, "
-                        + "jadi edit di sini hanya prefab berkodename. Di server resmi hasil edit tidak berlaku; "
-                        + "di LAN/lokal bisa membuat tembus dinding atau tersangkut.";
-            case "Audio": case "AudioClip":
-                return "Bunyi yang diputar game saat kejadian tertentu (musik, tembakan, UI, suara karakter). "
-                        + "Durasi/ukuran berubah bisa membuat bunyi terpotong, terlambat, atau gagal dimuat.";
-            case "Material":
-                return "Pengaturan permukaan model: tekstur utama, warna, kilap, pantulan, transparansi. "
-                        + "Satu material bisa dipakai banyak model; mengubahnya mengubah semua pemakainya.";
-            case "PhysicMaterial":
-                return "Angka gesekan (friction) dan pantulan (bounciness) permukaan saat tabrakan fisika: "
-                        + "menentukan licin/kesatnya jalan, dinding, dan benda. Nilai ekstrem membuat kendaraan "
-                        + "meluncur tak terkendali atau memantul berlebihan.";
-            case "GameObject": case "Prefab Bus":
-                return "Objek scene/prefab: wadah komponen (mesh, material, collision, skrip, anak objek). "
-                        + "Namanya dirujuk logika game; menghapus/merenama bisa membuat objek hilang atau game error. "
-                        + "Tampilan diubah lewat mesh/material/tekstur anaknya, perilaku lewat skrip/prefabnya.";
-            case "MonoScript":
-                return "Kelas kode logika game (C#). Nama kelas/namespace dirujuk komponen di scene. "
-                        + "Ini bukan aset tampilan: mengubahnya dari file aset tidak mengubah perilaku; "
-                        + "logika diubah lewat kode/server, bukan kodename.";
-            case "MonoBehaviour":
-                return "Data isian komponen skrip pada objek (angka, rujukan, pengaturan). "
-                        + "Nilainya dibaca logika game saat objek aktif; nilai salah bisa membuat fitur mati/error.";
-            case "AnimationClip": case "AnimatorController": case "Avatar":
-                return "Gerakan animasi dan aturan perpindahannya (state machine + tulang/avatar). "
-                        + "Struktur tulang/klip harus cocok dengan model; tidak cocok membuat gerakan kaku, "
-                        + "patah, atau model diam.";
-            case "AssetBundle":
-                return "Paket bundle berisi banyak aset; game memuat isinya berdasarkan nama bundle ini. "
-                        + "Mengganti/menghapus bundle menghilangkan semua aset di dalamnya sekaligus.";
-            case "TextAsset":
-                return "Berkas teks/data yang dibaca game (konfigurasi/tabel). Format salah bisa membuat "
-                        + "fitur yang membacanya gagal atau memakai nilai bawaan.";
-            default:
-                return "Aset " + r.jenis + " yang dimuat game dari file berkodename ini. "
-                        + "Cadangan dulu sebelum edit; pertahankan ukuran dan struktur berkas.";
-        }
-    }
-
-    private String hasilEdit(Row r) {
-        switch (r.jenis) {
-            case "Tekstur": case "Texture2D": case "Sprite": case "Cubemap": case "Font":
-                return "Tampilan permukaan/UI yang memakai gambar ini berubah sesuai gambar baru, "
-                        + "di semua tempat yang memakai kodename sama. Bentuk, tabrakan, dan kekuatan tidak berubah.";
-            case "Mesh 3D": case "Mesh":
-                return "Bentuk model terlihat berubah; tekstur lama tetap ditempel mengikuti UV lama, "
-                        + "collision lama tetap berlaku sehingga bentuk terlihat dan tabrakan bisa tidak sama.";
-            case "Collision":
-                if (cocok(r, "trigger murni", "semua trigger", "zona deteksi", "capsulehumansnipercollider"))
-                    return "PERCOBAAN: zona deteksi berubah (lebih besar = lebih mudah terpicu/terdeteksi, "
-                            + "lebih kecil = lebih sulit). Trigger tetap bukan dinding. Hanya terbukti di perangkatmu; cadangan dulu.";
-                return "PERCOBAAN: area tabrakan prefab berubah (lebih besar = lebih menghalangi, "
-                        + "lebih kecil = bisa ditembus). Hanya terbukti di perangkatmu; cadangan dulu.";
-            case "Audio": case "AudioClip":
-                return "Bunyi kejadian itu berganti bunyi baru; kejadian dan timing pemicunya tidak berubah.";
-            case "Material":
-                return "Warna/kilap/pantulan semua model pemakai material ini berubah sekaligus.";
-            case "PhysicMaterial":
-                return "Rasa tabrakan permukaan berubah: lebih licin/kesat atau lebih memantul, "
-                        + "terasa saat kendaraan/benda menyentuhnya.";
-            case "GameObject": case "Prefab Bus":
-                return "Mengubah anak/komponennya mengubah tampilan/perilaku objek ini di scene; "
-                        + "menghapus/merenama berisiko objek hilang atau game error.";
-            case "MonoScript":
-                return "Tidak ada hasil dari edit aset; perilaku game hanya berubah lewat kode/server.";
-            case "MonoBehaviour":
-                return "Pengaturan komponen berubah sesuai nilai baru saat objek aktif; "
-                        + "nilai di luar rentang bisa membuat fitur tidak bekerja.";
-            case "AnimationClip": case "AnimatorController": case "Avatar":
-                return "Gerakan model berubah mengikuti klip/state baru bila tulang cocok; "
-                        + "bila tidak cocok gerakan rusak/diam.";
-            case "AssetBundle":
-                return "Semua aset di dalam bundle ikut berganti/hilang sekaligus; risiko paling besar, cadangan wajib.";
-            case "TextAsset":
-                return "Data yang dibaca game berubah; format harus sama persis agar tetap terbaca.";
-            default:
-                return "Hasil mengikuti jenis asetnya; uji di perangkat dan simpan cadangan berkas asli.";
-        }
     }
 
     @Override
@@ -1047,11 +1506,11 @@ public class MainActivity extends Activity {
         final List<Row> rows = new ArrayList<>();
 
         final class Holder extends RecyclerView.ViewHolder {
-            final TextView nama, kode, meta, desc, infoLine;
+            final TextView nama, kode, meta, desc, infoLine, badge;
             final ImageView thumb;
             final ImageButton copyBtn;
-            Holder(View v, TextView n, TextView k, TextView m, TextView d, TextView i, ImageButton b, ImageView t) {
-                super(v); nama = n; kode = k; meta = m; desc = d; infoLine = i; copyBtn = b; thumb = t;
+            Holder(View v, TextView n, TextView k, TextView m, TextView d, TextView i, ImageButton b, ImageView t, TextView bd) {
+                super(v); nama = n; kode = k; meta = m; desc = d; infoLine = i; copyBtn = b; thumb = t; badge = bd;
             }
         }
 
@@ -1086,6 +1545,17 @@ public class MainActivity extends Activity {
             kode.setEllipsize(TextUtils.TruncateAt.END);
             kode.setPadding(0, dp(2), 0, 0);
             texts.addView(kode);
+            // Badge skin/default bawaan, hanya tampil bila ditandai.
+            TextView badge = new TextView(parent.getContext());
+            badge.setTextColor(Color.WHITE);
+            badge.setTextSize(11);
+            badge.setTypeface(Typeface.DEFAULT_BOLD);
+            badge.setBackground(glass(accent, 999));
+            badge.setPadding(dp(8), dp(3), dp(8), dp(3));
+            badge.setVisibility(View.GONE);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-2, -2);
+            blp.topMargin = dp(4);
+            texts.addView(badge, blp);
             TextView desc = new TextView(parent.getContext());
             desc.setTextColor(inkSoft);
             desc.setTextSize(12);
@@ -1139,7 +1609,7 @@ public class MainActivity extends Activity {
             dlp.leftMargin = dp(16);
             wrap.addView(divider, dlp);
             wrap.setLayoutParams(new RecyclerView.LayoutParams(-1, -2));
-            return new Holder(wrap, nama, kode, meta, desc, infoLine, copyBtn, thumb);
+            return new Holder(wrap, nama, kode, meta, desc, infoLine, copyBtn, thumb, badge);
         }
 
         @Override
@@ -1147,6 +1617,9 @@ public class MainActivity extends Activity {
             Row r = rows.get(pos);
             h.nama.setText(r.nama.isEmpty() ? "(tanpa nama)" : r.nama);
             h.kode.setText(r.kodename);
+            String badge = r.badgeDefault();
+            h.badge.setText(badge);
+            h.badge.setVisibility(badge.isEmpty() ? View.GONE : View.VISIBLE);
             String pj = r.penjelasan;
             int titik = pj.indexOf(". ");
             h.desc.setText(pj.isEmpty() ? RustCore.describe(r.jenis, r.nama)

@@ -1,0 +1,7 @@
+*.keystore
+*.jks
+build/
+app/build/
+rust/target/
+app/src/main/jniLibs/
+.gradle/
