@@ -133,3 +133,11 @@ bertahap, tidak menunggu semua thumbnail selesai. Manifest dibuat
 dari berkas yang sudah ter-upload dengan
 tools/buat_manifest_thumbnail.py dan di-upload terakhir sesudah
 gambarnya.
+
+v1.0.13: preview keluar APK total. 169 sheet atlas lama
+(assets/pratinjau/, ~19 MB) yang tertinggal di repo sejak v1.0.6
+dihapus, jadi APK tidak lagi 20,4 MB seperti v1.0.12. Semua gambar
+preview hanya diunduh dari U3 lewat auto-update manifest seperti
+v1.0.12 (tidak berubah). Workflow build kini punya gerbang ukuran:
+build gagal bila ada gambar preview di assets, rilis gagal bila
+APK lebih dari 5 MiB atau ada WebP di dalam APK.

@@ -1,0 +1,138 @@
+name: Build dan Rilis APK
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versi rilis, contoh v1.0.0"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ambil sumber
+        uses: actions/checkout@v4
+
+      - name: Gerbang ukuran - preview dilarang masuk APK
+        shell: bash
+        run: |
+          # Preview/thumbnail TIDAK boleh ada di repo/APK: semua gambar
+          # diunduh dari U3 lewat manifest auto-update. Gerbang ini
+          # menggagalkan build bila sheet atlas lama (assets/pratinjau/)
+          # atau gambar apa pun masih tertinggal di assets, supaya APK
+          # tidak diam-diam membengkak lagi seperti v1.0.12 (20,4 MB).
+          if [ -d app/src/main/assets/pratinjau ]; then
+            echo "assets/pratinjau masih ada di repo - hapus 169 sheet atlas lama dulu" >&2
+            find app/src/main/assets/pratinjau -type f | head -20 >&2
+            exit 1
+          fi
+          IMG=$(find app/src/main/assets -type f \( -iname '*.webp' -o -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' \) | head -20)
+          if [ -n "$IMG" ]; then
+            echo "Gambar preview masih di assets:" >&2
+            echo "$IMG" >&2
+            exit 1
+          fi
+          echo "Isi assets (hanya katalog TSV yang boleh):"
+          ls -lh app/src/main/assets/
+
+      - name: Tentukan versi
+        id: ver
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.version }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Pasang JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Pasang Android SDK 34 + NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-34 build-tools;34.0.0 ndk;26.3.11579264"
+
+      - name: Pasang Rust target arm64
+        shell: bash
+        run: |
+          rustup target add aarch64-linux-android
+          cargo install cargo-ndk --locked
+
+      - name: Uji inti Rust
+        working-directory: rust
+        run: cargo test --release
+
+      - name: Build inti Rust ke jniLibs
+        shell: bash
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/26.3.11579264"
+          cd rust
+          cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release
+          ls -lh ../app/src/main/jniLibs/arm64-v8a/
+
+      - name: Pulihkan keystore dari Secrets
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          for v in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!v}" ]; then
+              echo "Secret $v belum diisi di Settings > Secrets and variables > Actions" >&2
+              exit 1
+            fi
+          done
+          echo "$KEYSTORE_BASE64" | base64 -d > /tmp/kodename-vip.keystore
+
+      - name: Build APK bertanda tangan
+        shell: bash
+        env:
+          KEYSTORE_PATH: /tmp/kodename-vip.keystore
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --stacktrace
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          # Gerbang ukuran APK: katalog TSV terkompresi + dex + Rust
+          # harus jauh di bawah 5 MiB. Lebih besar = ada preview/atlas
+          # yang ikut masuk, build digagalkan sebelum rilis.
+          SIZE=$(stat -c%s "$APK")
+          echo "Ukuran APK: $SIZE byte"
+          if [ "$SIZE" -gt 5242880 ]; then
+            echo "APK terlalu besar ($SIZE byte > 5 MiB) - preview diduga ikut masuk" >&2
+            unzip -l "$APK" | sort -k1 -nr | head -20 >&2
+            exit 1
+          fi
+          if unzip -l "$APK" | grep -E 'assets/pratinjau/|\.webp'; then
+            echo "Preview WebP ditemukan di dalam APK" >&2
+            exit 1
+          fi
+          unzip -l "$APK" | sort -k1 -nr | head -20
+          cp "$APK" "KodenameVIP-${{ steps.ver.outputs.tag }}.apk"
+          ls -lh "KodenameVIP-${{ steps.ver.outputs.tag }}.apk"
+          sha256sum "KodenameVIP-${{ steps.ver.outputs.tag }}.apk"
+
+      - name: Buat rilis otomatis dengan APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Kodename VIP ${{ steps.ver.outputs.tag }}
+          generate_release_notes: true
+          files: KodenameVIP-${{ steps.ver.outputs.tag }}.apk

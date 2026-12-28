@@ -280,3 +280,18 @@ KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD.
 Belum uji perangkat; endpoint manifest belum terverifikasi live
 (manifest.tsv perlu di-upload ke prefix preview sesudah gambar
 pertama yang dipilih ter-upload).
+
+## v1.0.13 preview keluar APK total (28 Des 2026)
+Kas protes APK v1.0.12 20,4 MB, preview pasti masih di assets.
+Benar: tree lokal v1.0.12 bersih (assets hanya 2 TSV katalog), tetapi
+repo main masih menyimpan 169 sheet atlas pratinjau ~19 MB dari
+v1.0.6 karena overlay zip v1.0.7-v1.0.12 tidak menghapus file yang
+tidak ada di zip. Daftar hapus sejak v1.0.7 tidak pernah dieksekusi.
+v1.0.13: daftar-hapus-v1.0.13.txt (169 path wajib hapus dari repo),
+gerbang CI workflow (build gagal bila assets/pratinjau atau gambar
+apa pun di assets; rilis gagal bila APK > 5 MiB atau ada WebP di
+APK), .gitignore assets/pratinjau/, versi 1.0.13 code 14.
+MainActivity byte-identik v1.0.12, auto-update manifest U3 tidak
+berubah. Bukti lokal: APK rakit manual aapt2+d8 tanpa minify
+2.856.844 byte, 0 WebP; rilis Actions dengan minify seharusnya
+lebih kecil. Belum dirilis/uji perangkat.
