@@ -1,0 +1,59 @@
+name: Terapkan v1.0.13
+on:
+  push:
+    paths:
+      - ".github/workflows/extract-v1013.yml"
+permissions:
+  contents: write
+jobs:
+  terapkan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Ekstrak tree, hapus pratinjau, verifikasi assets
+        run: |
+          set -euo pipefail
+          ls -lh kodename-v1.0.13-full.zip daftar-hapus-v1.0.13.txt
+          echo "Isi zip (awal):"
+          unzip -l kodename-v1.0.13-full.zip | head -n 50
+          rm -rf /tmp/tree && mkdir -p /tmp/tree
+          unzip -q kodename-v1.0.13-full.zip -d /tmp/tree
+          SRC=/tmp/tree
+          if [ ! -d "$SRC/app" ]; then
+            d=$(find /tmp/tree -mindepth 1 -maxdepth 1 -type d | head -n 1)
+            if [ -n "$d" ] && [ -d "$d/app" ]; then SRC="$d"; fi
+          fi
+          test -d "$SRC/app"
+          echo "Sumber tree: $SRC"
+          if [ -d "$SRC/app/src/main/assets/pratinjau" ]; then echo "Zip masih memuat pratinjau"; exit 1; fi
+          rsync -a --exclude '.git' "$SRC"/ ./
+          count=0; missing=0
+          while IFS= read -r p || [ -n "$p" ]; do
+            p=$(printf '%s' "$p" | tr -d '\r')
+            case "$p" in ''|'#'*) continue;; esac
+            count=$((count+1))
+            if [ -e "$p" ]; then rm -f "$p"; else missing=$((missing+1)); echo "Tidak ada: $p"; fi
+          done < daftar-hapus-v1.0.13.txt
+          echo "Daftar hapus: $count path, $missing tidak ditemukan"
+          rm -rf app/src/main/assets/pratinjau
+          rm -f kodename-v1.0.13-full.zip daftar-hapus-v1.0.13.txt .github/workflows/extract-v1013.yml
+          echo "Assets tersisa:"
+          find app/src/main/assets -type f | sort
+          total=$(find app/src/main/assets -type f | wc -l)
+          tsv=$(find app/src/main/assets -type f -name '*.tsv' | wc -l)
+          echo "Total assets=$total TSV=$tsv"
+          test "$total" -eq 2
+          test "$tsv" -eq 2
+          grep -R "versionName" -n app/build.gradle* 2>/dev/null || true
+      - name: Commit hasil
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short | head -n 250
+          git diff --cached --stat | tail -n 20
+          git commit -m "Kodename VIP v1.0.13"
+          git push origin HEAD:main
