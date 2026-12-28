@@ -1,0 +1,55 @@
+name: Ekstrak v1.0.12 (sementara)
+
+on:
+  push:
+    paths:
+      - '.github/workflows/ekstrak-v1012.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ekstrak:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ekstrak tree penuh v1.0.12
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import shutil, zipfile, pathlib
+          zpath = 'kodename-v1.0.12-full.zip'
+          tmp = pathlib.Path('/tmp/v1012')
+          if tmp.exists():
+              shutil.rmtree(tmp)
+          tmp.mkdir(parents=True)
+          with zipfile.ZipFile(zpath) as z:
+              z.extractall(tmp)
+          roots = [tmp] + [p for p in tmp.iterdir() if p.is_dir()]
+          root = next((r for r in roots if (r / 'app' / 'build.gradle').exists()), None)
+          if root is None:
+              raise SystemExit('app/build.gradle tidak ditemukan di zip')
+          for src in root.rglob('*'):
+              rel = src.relative_to(root)
+              if rel.parts and rel.parts[0] == '.git':
+                  continue
+              if str(rel) in (zpath, '.github/workflows/ekstrak-v1012.yml'):
+                  continue
+              dst = pathlib.Path(rel)
+              if src.is_dir():
+                  dst.mkdir(parents=True, exist_ok=True)
+              else:
+                  dst.parent.mkdir(parents=True, exist_ok=True)
+                  shutil.copy2(src, dst)
+          print('ekstrak selesai')
+          PY
+          grep -q "versionName '1.0.12'" app/build.gradle || grep -q 'versionName "1.0.12"' app/build.gradle
+          grep -E 'versionCode|versionName' app/build.gradle
+          chmod +x gradlew || true
+          rm -f kodename-v1.0.12-full.zip .github/workflows/ekstrak-v1012.yml
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git commit -m 'Kodename VIP v1.0.12'
+          git push
